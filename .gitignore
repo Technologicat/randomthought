@@ -1,0 +1,3 @@
+# The reference CVAE run from before the split from extrafeathers: trained weights and ELBO history,
+# kept beside the code on each dev machine but too large to track.
+/reference-run/
