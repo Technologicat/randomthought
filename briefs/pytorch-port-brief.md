@@ -20,8 +20,8 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
 - **The baseline is trained at both 2D and 20D**, to compare with the README's example runs and with the
   reference run respectively.
 - **The improvements' shares are measured separately**, worth the extra runs: the baseline trains at a
-  constant learning rate, and a further configuration separates the observation model's share from the
-  rest. See *The ablation ladder*.
+  constant learning rate, and two further configurations separate the observation model's share and the
+  cyclical learning rate's. See *The ablation ladder*.
 - **Python 3.11 and up**, the oldest Python with official support, per fleet policy. PyTorch 2.15 has the
   same floor, and ships wheels for 3.11–3.15.
 - **No PyPI release.**
@@ -127,8 +127,7 @@ Each rung changes one thing, so each difference is one improvement's share. Ever
 | full | variant 11 | continuous Bernoulli | cyclical | full − C: the architecture work |
 
 The constant rate is the `Adam(learning_rate=1e-4)` that `demo/main.py` keeps commented out. "Full" is the
-retrain of step 4. Rung C is proposed and not yet confirmed: A and B alone measure the observation model's
-share, and leave the cyclical learning rate counted with the architecture.
+retrain of step 4.
 
 ## Port-specific traps
 
@@ -155,6 +154,5 @@ share, and leave the cyclical learning rate counted with the architecture.
 
 ## Where the maintainer's attention is needed
 
-- **Whether rung C is wanted**, which isolates the cyclical learning rate at two more runs.
 - **Judging the retrained model**: its curve against the reference, and its samples.
 - **The README revision.**
