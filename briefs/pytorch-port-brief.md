@@ -23,6 +23,9 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
   same floor, and ships wheels for 3.11–3.15.
 - **No PyPI release.**
 - **A convolution fast path for the interior**, checked against the solve path.
+- **Mixed precision: whatever works**, preferring the fastest.
+- **The stale docstrings get updated in the port**, starting with `resnet.py`'s claim that `main.py` never
+  sets the `training` flag.
 
 ## What there is
 
@@ -62,6 +65,11 @@ From before the code was split out of extrafeathers, in `reference-run/`:
   epoch 188.**
 - `code-extrafeathers-5e869f3.tar`: the code that produced it, plus the one uncommitted `env.sh` change.
 
+**The architecture is drawn in `doc/CSAI-2023-Jeronen.pdf`**: slide 29 has the bottleneck ResNet blocks
+(identity, projection, convolution, and their transposes), slide 36 the improved encoder and decoder, with
+instance normalization, channel dropout and the skip-VAE links from the code into each decoder level
+(Dieng et al. 2019). Check the ported network against them.
+
 The README tabulates the final ELBO by latent dimension: 1362 (2D), 1403, 1433, 1452, 1471, 1483 (7D),
 1525 (20D). The reference run is the 20D row.
 
@@ -81,6 +89,9 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
   - **The ELBO is a single-sample Monte Carlo estimate**, so 1525.1 is one noisy draw and so is the port's
     figure. Set the tolerance from the spread of repeated evaluations of the port, not from a fixed number
     of decimals.
+- **The learning-rate schedule against the recorded one.** `elbo.npz` holds the learning rate of every epoch,
+  so the ported cyclical schedule can be compared value for value. PyTorch's own `CyclicLR` has no
+  counterpart for `clr.py`'s smooth profile, so `clr.py` is ported rather than replaced.
 - **Training against the recorded history.** Retrain the 20D model in PyTorch and compare the curve with
   `elbo.npz`, and the result with the README's table. This is what exercises the initializers, the optimizer
   and the learning-rate schedule.
@@ -115,6 +126,9 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 - **No batch normalization, deliberately.** `resnet.py` leaves it out, with a TODO linking two accounts of how
   it misfires; the port should not add it in passing. The same module's docstring says `main.py` never sets
   the `training` flag, which is stale: `train_step` and `test_step` both set it.
+- **Instance normalization** is Keras `GroupNormalization` with `groups` equal to the channel count, which
+  maps to `torch.nn.GroupNorm` with the same `groups`. The default epsilons differ, 1e-3 against 1e-5 as
+  far as we recall; check, and set PyTorch's to match, or the transplant test drifts.
 - **Mixed precision.** `mixed_float16` becomes `torch.autocast` with a gradient scaler, or bf16 on hardware
   that has it.
 - **Replacements for the TensorFlow-only dependencies:** `tfp` → `torch.distributions`; `visualkeras`
@@ -122,6 +136,6 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 
 ## Where the maintainer's attention is needed
 
-- **Which training settings the baseline keeps**, such as the cyclical learning rate and mixed precision.
+- **Whether the baseline keeps the cyclical learning rate.**
 - **Judging the retrained model**: its curve against the reference, and its samples.
 - **The README revision.**
