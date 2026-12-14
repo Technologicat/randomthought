@@ -15,6 +15,14 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
   was negative, the switch to a continuous Bernoulli observation model made most of the difference, and the
   other improvements added at least a couple of hundred points.
 - **The reference run is kept beside the code**, in `reference-run/`, ignored by git, on both dev machines.
+- **The baseline is variant 0, "classical VAE", with a discrete Bernoulli observation model.** That model no
+  longer exists in the code, so it is added back as an option: binarized input, binary cross-entropy.
+- **The baseline is trained at both 2D and 20D**, to compare with the README's example runs and with the
+  reference run respectively.
+- **Python 3.11 and up**, the oldest Python with official support, per fleet policy. PyTorch 2.15 has the
+  same floor, and ships wheels for 3.11–3.15.
+- **No PyPI release.**
+- **A convolution fast path for the interior**, checked against the solve path.
 
 ## What there is
 
@@ -68,6 +76,11 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 - **The CVAE against its own trained weights.** Load `final.keras`'s weights into the PyTorch model and
   recompute the test ELBO on MNIST; it should come out at about 1525.1. This checks, layer by layer, that the
   port computes the same function, and the initializer differences below cannot affect it.
+  - **In inference mode**, `model.eval()`: the reference run's `test_step` called the loss with
+    `training=False`, so dropout was off.
+  - **The ELBO is a single-sample Monte Carlo estimate**, so 1525.1 is one noisy draw and so is the port's
+    figure. Set the tolerance from the spread of repeated evaluations of the port, not from a fixed number
+    of decimals.
 - **Training against the recorded history.** Retrain the 20D model in PyTorch and compare the curve with
   `elbo.npz`, and the result with the README's table. This is what exercises the initializers, the optimizer
   and the learning-rate schedule.
@@ -79,11 +92,12 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    wheels, as Raven's does.
 2. **The differentiator** (`differentiate.py`, `xgesv.py`, `padding.py`, `smoothing.py`), with its tests.
    `xgesv.py` may reduce to `torch.linalg.lu_factor`/`lu_solve`; keep it only if a measurement says so.
+   Then the convolution fast path for interior pixels, tested against the solve path on the same images.
 3. **The CVAE**, then the weight-transplant test. Before relying on that test, check that variant 11 in the
    current `cvae.py` and `resnet.py` builds the same network as the run's code in the tarball. From a skim
    the two differ mostly in API and docstrings.
 4. **Retrain the 20D model** and compare with the reference.
-5. **Train the baseline once**, and add its number to the README.
+5. **Train the baseline once at 2D and once at 20D**, and add its numbers to the README.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation.
 
 ## Port-specific traps
@@ -98,6 +112,9 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 - **PReLU.** The models use Keras `PReLU` without `shared_axes`, so it learns one slope per element of its
   input. PyTorch's `nn.PReLU` has one slope in total or one per channel, so the port needs a PReLU of its own.
 - **Padding.** Keras `"same"` with stride 2 pads asymmetrically; PyTorch's `padding="same"` refuses stride 2.
+- **No batch normalization, deliberately.** `resnet.py` leaves it out, with a TODO linking two accounts of how
+  it misfires; the port should not add it in passing. The same module's docstring says `main.py` never sets
+  the `training` flag, which is stale: `train_step` and `test_step` both set it.
 - **Mixed precision.** `mixed_float16` becomes `torch.autocast` with a gradient scaler, or bf16 on hardware
   that has it.
 - **Replacements for the TensorFlow-only dependencies:** `tfp` → `torch.distributions`; `visualkeras`
@@ -105,17 +122,6 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 
 ## Where the maintainer's attention is needed
 
-- **The baseline's definition.** Variant 0 is labelled "classical VAE" and is the architecture to strip
-  down to. The discrete Bernoulli observation model no longer exists in the code, so it has to be added
-  back as an option: binarized input, binary cross-entropy. Which of the other improvements count as part
-  of the baseline (cyclical learning rate, dropout, mixed precision) is a decision.
+- **Which training settings the baseline keeps**, such as the cyclical learning rate and mixed precision.
 - **Judging the retrained model**: its curve against the reference, and its samples.
 - **The README revision.**
-
-## Open questions
-
-- **Which latent dimension for the baseline:** 20D compares with the reference run, 2D with the README's
-  example runs. A run costs a couple of GPU hours at most, so both are affordable.
-- **The Python floor**, which follows what PyTorch supports on the day the work starts.
-- **Whether to publish on PyPI.** randomthought has never been released there.
-- **Whether to add a convolution fast path** for the interior, checked against the solve path.
