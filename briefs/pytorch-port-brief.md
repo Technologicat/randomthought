@@ -19,6 +19,9 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
   longer exists in the code, so it is added back as an option: binarized input, binary cross-entropy.
 - **The baseline is trained at both 2D and 20D**, to compare with the README's example runs and with the
   reference run respectively.
+- **The improvements' shares are measured separately**, worth the extra runs: the baseline trains at a
+  constant learning rate, and a further configuration separates the observation model's share from the
+  rest. See *The ablation ladder*.
 - **Python 3.11 and up**, the oldest Python with official support, per fleet policy. PyTorch 2.15 has the
   same floor, and ships wheels for 3.11–3.15.
 - **No PyPI release.**
@@ -108,8 +111,24 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    current `cvae.py` and `resnet.py` builds the same network as the run's code in the tarball. From a skim
    the two differ mostly in API and docstrings.
 4. **Retrain the 20D model** and compare with the reference.
-5. **Train the baseline once at 2D and once at 20D**, and add its numbers to the README.
+5. **Train the ablation ladder**, below, and add its numbers to the README.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation.
+
+## The ablation ladder
+
+Each rung changes one thing, so each difference is one improvement's share. Every rung trains at 2D and at
+20D, up to a couple of GPU hours a run.
+
+| rung | architecture | observation model | learning rate | isolates |
+|---|---|---|---|---|
+| A | variant 0 | discrete Bernoulli | constant 1e-4 | the baseline |
+| B | variant 0 | continuous Bernoulli | constant 1e-4 | B − A: the observation model |
+| C | variant 0 | continuous Bernoulli | cyclical | C − B: the cyclical learning rate |
+| full | variant 11 | continuous Bernoulli | cyclical | full − C: the architecture work |
+
+The constant rate is the `Adam(learning_rate=1e-4)` that `demo/main.py` keeps commented out. "Full" is the
+retrain of step 4. Rung C is proposed and not yet confirmed: A and B alone measure the observation model's
+share, and leave the cyclical learning rate counted with the architecture.
 
 ## Port-specific traps
 
@@ -136,6 +155,6 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 
 ## Where the maintainer's attention is needed
 
-- **Whether the baseline keeps the cyclical learning rate.**
+- **Whether rung C is wanted**, which isolates the cyclical learning rate at two more runs.
 - **Judging the retrained model**: its curve against the reference, and its samples.
 - **The README revision.**
