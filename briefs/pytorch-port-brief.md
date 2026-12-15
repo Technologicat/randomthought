@@ -158,10 +158,12 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    `perfstats.active_units` now computes Burda et al.'s statistic as their paper defines it, the variance over
    the data of each latent dimension's posterior mean, with their threshold of 10⁻²; it had computed a covariance
    with the pixel sum. All 20 dimensions of the reference model are active, each with a variance near 1.
-4. **Retrain the 20D model** and compare with the reference. When the port is judged done, update the dotclaude
-   repo's `CLAUDE.md`: randomthought moves from the dormant projects to the active ones (Juha, 2026-12-15).
+4. **Retrain the 20D model** and compare with the reference. Then update the dotclaude repo's `CLAUDE.md`:
+   randomthought moves from the dormant projects to the active ones, noting that steps 5 and 6 are underway
+   (Juha, 2026-12-15).
 5. **Train the ablation ladder**, below, and add its numbers to the README.
-6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation.
+6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation. With that, the
+   port is done: say so in the dotclaude repo's `CLAUDE.md` (Juha, 2026-12-15).
 
 ## The ablation ladder
 
