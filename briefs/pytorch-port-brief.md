@@ -55,9 +55,10 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
   - **`differentiate.py`**: `prepare`, `solve`, `solve_lu`, the convolution fast path, and `solve_lu_custom`,
     the float16 experiment, which runs on the hand-written batched LU in `xgesv.py`. The experiment found
     float16 too coarse for these systems; it stays as the record of that finding.
-  - **`differentiate_padded.py`**, new: the older algorithms, which extrapolate past the image edges with
-    `padding.py` where `prepare` clips the stencil at them: `differentiate`, `fit_quadratic`, `fit_linear`,
-    `fit_constant`, `hifi_differentiate` and `hifier_differentiate`.
+  - **`differentiate_padded.py`**, new: the older algorithms, each fitting with one stencil shared by a whole
+    region of the image. The kernels (`differentiate`, `fit_quadratic`, `fit_linear`, `fit_constant`) either
+    lose the edges or extrapolate past them with `padding.py`; `hifi_differentiate` and `hifier_differentiate`
+    run a kernel on each edge and corner with a one-sided stencil.
 
 ## What there is
 
@@ -130,10 +131,11 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 
 ## Order of work
 
-1. **Packaging and tooling.** `pyproject.toml` with PDM, ruff and the house flake8, CI, coverage: the
+1. **Packaging and tooling.** *Done 2026-12-15.* `pyproject.toml` with PDM, ruff and the house flake8, CI, coverage: the
    `project-setup` and `ci-setup` skills, copying from chandra. `setup.py` goes. CI installs CPU-only torch
    wheels, as Raven's does.
 2. **The differentiator** (`differentiate.py`, `xgesv.py`, `padding.py`, `smoothing.py`), with its tests.
+   *Done 2026-12-15*, with `util.py` and the two `difftest` demos.
    `solve` and `solve_lu` run on `torch.linalg`; `xgesv.py` is ported for `solve_lu_custom` alone. Then the
    convolution fast path for interior pixels, tested against the solve path on the same images.
 3. **The CVAE**, then the weight-transplant test. Before relying on that test, check that variant 11 in the
