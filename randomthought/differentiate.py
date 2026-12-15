@@ -199,7 +199,7 @@ def prepare(N: float,
          used for denoising noisy function data.
 
     `dtype`: The desired data type for the outputs `A`, `c`, and `scale`.
-             Outputs containing indices are always int64.
+             Outputs containing indices are int32, except `neighbors`, which is int64.
 
              The `dtype` parameter effectively sets both the storage and compute dtype of the solution
              that will be used by the `solve` functions (when called with the preparation returned by
@@ -380,20 +380,21 @@ def prepare(N: float,
         if print_statistics:
             print(f"{indent}Pad stencils to a common length...")
         K = len(interior_stencil)
-        stencils_padded = np.zeros([len(stencils), K], dtype=np.int64)
+        stencils_padded = np.zeros([len(stencils), K], dtype=np.int32)
         mask = np.zeros([len(stencils), K], dtype=bool)
         for s, stencil in enumerate(stencils):
             stencils_padded[s, :len(stencil)] = stencil
             mask[s, :len(stencil)] = True
         stencils = torch.as_tensor(stencils_padded, device=device)
         mask = torch.as_tensor(mask, device=device)
-        point_to_stencil = torch.as_tensor(point_to_stencil, device=device)
+        point_to_stencil = torch.as_tensor(point_to_stencil, dtype=torch.int32, device=device)
         stencil_first_point = torch.as_tensor(stencil_first_point, device=device)
         if print_statistics:
             print(f"{indent}    Memory usage:")
             print(f"{indent}        point_to_stencil: {sizeof_tensor(point_to_stencil)}, {point_to_stencil.dtype}")
             print(f"{indent}        stencils: {sizeof_tensor(stencils)}, {stencils.dtype}")
-            print(f"{indent}    Done in {tim.dt:0.6g}s.")
+    if print_statistics:
+        print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     # Build the distance matrices.
     #
@@ -423,7 +424,8 @@ def prepare(N: float,
             if print_statistics:
                 print(f"{indent}    Memory usage:")
                 print(f"{indent}        neighbors: {sizeof_tensor(neighbors)}, {neighbors.dtype}")  # Spoiler: this tensor is moderately large (can be a few hundred MB).
-                print(f"{indent}    Done in {tim.dt:0.6g}s.")
+        if print_statistics:
+            print(f"{indent}    Done in {tim.dt:0.6g}s.")
     else:
         neighbors = None
 
@@ -442,7 +444,8 @@ def prepare(N: float,
             print(f"{indent}    Memory usage:")
             print(f"{indent}        dx: {sizeof_tensor(dx)}, {dx.dtype}")
             print(f"{indent}        dy: {sizeof_tensor(dy)}, {dy.dtype}")
-            print(f"{indent}    Done in {tim.dt:0.6g}s.")
+    if print_statistics:
+        print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     # Finally, the surrogate fitting coefficient tensor is the following `c`.
     #
@@ -464,9 +467,10 @@ def prepare(N: float,
 
         if print_statistics:
             print(f"{indent}    Memory usage:")
-            print(f"{indent}        c: {sizeof_tensor(c)}, {c.dtype}")  # Spoiler: small (~20 MB) in the uniform meshgrid case.
+            print(f"{indent}        c: {sizeof_tensor(c)}, {c.dtype}")
             print(f"{indent}        scale: {sizeof_tensor(scale)}, {scale.dtype}")
-            print(f"{indent}    Done in {tim.dt:0.6g}s.")
+    if print_statistics:
+        print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     # The `A` matrices can be preassembled. They must be stored per-pixel (for easy use with linear system solver), but the size is only 6×6,
     # so at float32, we need 36 * 4 bytes * resolution² = 144 * resolution², which is only 38 MB at 512×512, and at 1024×1024, only 151 MB.
@@ -481,7 +485,8 @@ def prepare(N: float,
             else:
                 print(f"{indent}        LU: {sizeof_tensor(assembled[0])}, {assembled[0].dtype}")
                 print(f"{indent}        pivots: {sizeof_tensor(assembled[1])}, {assembled[1].dtype}")
-            print(f"{indent}    Done in {tim.dt:0.6g}s.")
+    if print_statistics:
+        print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     if format == "A":
         return (assembled, c, scale, point_to_stencil, stencils, neighbors), orig_interior_stencil

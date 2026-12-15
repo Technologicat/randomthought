@@ -204,3 +204,11 @@ def test_solve_fast_float32_on_gpu_is_as_accurate_as_solve():
     fast = (solve_fast(*preps, Z)[3].double() - exact_dx2)[interior].abs().max()
     slow = (solve(*preps, Z)[3].double() - exact_dx2)[interior].abs().max()
     assert fast <= slow, f"solve_fast dx2 error {fast:.1e}, solve's {slow:.1e}"
+
+@pytest.mark.parametrize("low_vram, format", [(True, "LUp"), (False, "A")])
+def test_prepare_prints_statistics(capsys, low_vram, format):
+    X, Y = meshgrid(16)
+    prepare(2.5, X, Y, low_vram=low_vram, format=format, print_statistics=True, indent="  ")
+    out = capsys.readouterr().out
+    assert "Assembled 49 stencils" in out  # 1 + 4N + 4N², N = 3
+    assert out.count("Done in") == (6 if not low_vram else 5)  # one per stage; `neighbors` only without low_vram
