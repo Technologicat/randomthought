@@ -27,7 +27,7 @@ from unpythonic import timer
 
 import numpy as np
 import sympy as sy
-import tensorflow as tf
+import torch
 
 import matplotlib.pyplot as plt
 
@@ -292,8 +292,11 @@ def main():
     # Used for both storage and compute of the solution.
     # Note most GPUs will run at 1:32 speed at float64, but the accuracy is much better.
     # At float64, resolution=256, and p=2.0, it seems N=37.5 is the maximum possible on a 6 GB card.
-    # solution_dtype = tf.float64
-    solution_dtype = tf.float32
+    # solution_dtype = torch.float64
+    solution_dtype = torch.float32
+
+    # The device to compute on. The plotting below is in NumPy, so `solve` returns NumPy arrays.
+    device = "cuda" if torch.cuda.is_available() else "cpu"
 
     # --------------------------------------------------------------------------------
     # Set up an expression to generate test data
@@ -328,9 +331,10 @@ def main():
 
         X, Y = np.meshgrid(xx, yy)
         Z = f(X, Y)
-        # Typecasting here saves an expensive extra `@tf.function` tracing for the initial `float64` data when `solution_dtype is tf.float32`.
-        Z = tf.cast(Z, dtype=solution_dtype)
-        preps, stencil = prepare(N, X, Y, p=p,
+        preps, stencil = prepare(N,
+                                 torch.as_tensor(X, device=device),
+                                 torch.as_tensor(Y, device=device),
+                                 p=p,
                                  dtype=solution_dtype,  # compute and storage of the solution
                                  format="LUp",
                                  low_vram=True, low_vram_batch_size=batch_size,
@@ -354,13 +358,8 @@ def main():
     # --------------------------------------------------------------------------------
     # Simulate noisy input, for testing the denoiser.
 
-    solve_called = False
     def solve(Z):
-        nonlocal solve_called
-        if not solve_called:
-            print("    NOTE: First call to `solve`; tracing solver graph. This may take a while.")
-            solve_called = True
-        return solve_lu(*preps, Z, low_vram=True, low_vram_batch_size=batch_size)
+        return solve_lu(*preps, Z, low_vram=True, low_vram_batch_size=batch_size).cpu().numpy()
 
     def denoise(N, X, Y, Z, *, indent=4):
         # Applying denoising in a loop allows removing larger amounts of noise.
