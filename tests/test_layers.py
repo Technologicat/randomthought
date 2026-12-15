@@ -31,7 +31,8 @@ def test_conv_same_stride2_pads_at_the_end():
 def test_conv_transpose_same_is_the_adjoint_of_conv_same(size, kernel_size, strides):
     """A transposed `"same"` convolution is the adjoint of a `"same"` convolution: `<A x, y> = <x, Aᵀ y>`.
 
-    This is how TensorFlow defines it, so the identity pins the crop without needing TensorFlow.
+    The `"same"` convolution here pads as TensorFlow does, so the identity pins the transpose's crop to
+    TensorFlow's without needing TensorFlow.
     """
     torch.manual_seed(1234)
     conv = Conv2D(filters=5, kernel_size=kernel_size, strides=strides, padding="same").double()

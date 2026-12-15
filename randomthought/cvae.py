@@ -737,8 +737,8 @@ class CVAE(nn.Module):
     `variant`: which neural network geometry to use; see `make_codec`.
     `observation_model`: the observation model pθ(x|z), one of:
         `"continuous_bernoulli"`: continuous Bernoulli (Loaiza-Ganem & Cunningham, 2019), for grayscale data in [0, 1].
-        `"bernoulli"`: discrete Bernoulli, the classical VAE's, for data binarized to {0, 1}.
-                       See `util.preprocess_images` for the binarization.
+        `"discrete_bernoulli"`: discrete Bernoulli, the classical VAE's, for data binarized to {0, 1}.
+                                See `util.preprocess_images` for the binarization.
 
     The model is built, and its weights initialized, on construction.
 
@@ -765,7 +765,7 @@ class CVAE(nn.Module):
     To train, see `train_step` and `test_step`. Save with `save`, load with `CVAE.load`.
     """
 
-    observation_models = ("continuous_bernoulli", "bernoulli")
+    observation_models = ("continuous_bernoulli", "discrete_bernoulli")
 
     def __init__(self, *, latent_dim: int = 2, variant: int = 7, observation_model: str = "continuous_bernoulli"):
         super().__init__()
@@ -1029,7 +1029,7 @@ def _log_px_z(observation_model, x, P):
     # In the observation term pθ(x|z), our z sample (which the observation is conditioned on) is drawn from
     # qϕ(z|x), which in turn is conditioned on the input x.
     #
-    if observation_model == "bernoulli":
+    if observation_model == "discrete_bernoulli":
         # Discrete Bernoulli, the classical VAE's, as the original tutorial implementations did it: the decoder
         # output is the logits, and log pθ(x|z) is the negative binary cross-entropy. For binarized data.
         #

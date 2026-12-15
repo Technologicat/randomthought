@@ -82,7 +82,7 @@ def test_cont_bern_log_norm_has_finite_gradient_at_one_half():
 
 def test_bernoulli_observation_model_is_negative_binary_cross_entropy():
     torch.manual_seed(0)
-    model = CVAE(latent_dim=2, variant=0, observation_model="bernoulli")
+    model = CVAE(latent_dim=2, variant=0, observation_model="discrete_bernoulli")
     model.eval()
     x = (torch.rand(4, 1, 28, 28) > 0.5).float()
     z = torch.randn(4, 2)
@@ -127,7 +127,7 @@ def test_training_reduces_the_loss(observation_model):
     torch.manual_seed(0)
     model = CVAE(latent_dim=2, variant=0, observation_model=observation_model)
     x = torch.rand(16, 1, 28, 28)
-    if observation_model == "bernoulli":
+    if observation_model == "discrete_bernoulli":
         x = (x > 0.5).float()
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     before = model.test_step(x).item()
@@ -159,7 +159,7 @@ def test_mixed_precision_training_on_gpu(amp_dtype):
 
 def test_save_and_load(tmp_path):
     torch.manual_seed(0)
-    model = CVAE(latent_dim=3, variant=11, observation_model="bernoulli")
+    model = CVAE(latent_dim=3, variant=11, observation_model="discrete_bernoulli")
     path = tmp_path / "model.pt"
     model.save(str(path))  # a `str` path; `load` gets a `pathlib.Path`
     loaded = CVAE.load(path)
