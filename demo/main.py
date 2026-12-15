@@ -135,6 +135,7 @@ import unpythonic.net.server as repl_server
 
 from collections import defaultdict
 import shutil
+import sys
 
 from unpythonic import ETAEstimator, timer
 from unpythonic.env import env
@@ -144,7 +145,10 @@ import matplotlib.pyplot as plt
 
 import torch
 
-from .config import (latent_dim,
+from . import config
+if __name__ == "__main__":
+    config.apply_command_line(sys.argv[1:])
+from .config import (variant, latent_dim, observation_model, learning_rate, n_epochs,
                      vae_output_dir, fig_format,
                      test_sample_fig_basename,
                      latent_space_fig_basename,
@@ -167,12 +171,7 @@ from randomthought.util import clear_and_create_directory
 # variant = 0
 # n_epochs = 10
 
-# Choose the model variant. See `cvae.py`.
-variant = 11
-
-# Choose the observation model: "continuous_bernoulli", or "discrete_bernoulli" (the classical VAE's;
-# the images are then binarized).
-observation_model = "continuous_bernoulli"
+# The model variant, latent dimension and observation model come from `config.py`, or from the command line.
 
 (train_images, train_labels), (test_images, test_labels) = load_mnist(discrete=(observation_model == "discrete_bernoulli"))
 
@@ -185,7 +184,7 @@ test_sample_zoom = 0.5
 manifold_samples = 4000
 
 # We use the standard definition of "epoch": an epoch is one full pass over the training data set.
-n_epochs = 200
+# `n_epochs` comes from `config.py`.
 
 # TODO: Optimal batch size?
 #   Approximately same quality of training for `total number of gradient updates = constant`?
@@ -218,8 +217,9 @@ with env() as e:  # avoid polluting top-level scope with temporaries
 
 # A learning rate schedule is a function of the optimizer step number, counting from 0.
 #
-# # Constant learning rate
-# lr_schedule = lambda step: torch.full(np.shape(step), 1e-4, dtype=torch.float64)
+# A constant learning rate, if `config.learning_rate` sets one; else the cyclical schedule below.
+def constant_lr(step):
+    return torch.full(np.shape(step), learning_rate, dtype=torch.float64)
 
 # Cyclical learning rate
 # This accelerates convergence according to Smith (2017):
@@ -246,6 +246,9 @@ lr_schedule = clr.ExponentialCyclicalLearningRate(lr0=INIT_LR,
                                                   gamma=0.9,
                                                   half_cycle_length=2 * steps_per_epoch,
                                                   cycle_profile="smooth")  # TODO: which profile is best?
+if learning_rate is not None:
+    INIT_LR = MAX_LR = learning_rate
+    lr_schedule = constant_lr
 
 # # learning schedule DEBUG
 # steps = np.arange(0, n_epochs * steps_per_epoch)
@@ -262,6 +265,9 @@ lr_schedule = clr.ExponentialCyclicalLearningRate(lr0=INIT_LR,
 # --------------------------------------------------------------------------------
 # Main program - model training
 
+print(f"{__name__}: variant {variant}, latent_dim {latent_dim}, {observation_model}, "
+      f"learning rate {learning_rate if learning_rate is not None else f'cyclical {INIT_LR:g} ... {MAX_LR:g}'}, "
+      f"{n_epochs} epochs, output in {vae_output_dir}")
 print(f"{__name__}: Device: {device}; mixed precision: {amp_dtype}")
 
 model = CVAE(latent_dim=latent_dim, variant=variant, observation_model=observation_model).to(device)
@@ -551,7 +557,6 @@ def main():
 if __name__ == "__main__":
     # To allow easy access to our global-scope variables in the live REPL session,
     # we make the main module (this module) available as `main` in the REPL scope.
-    import sys
     repl_server.start(locals={"main": sys.modules["__main__"]})
 
     plt.ion()

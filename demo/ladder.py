@@ -1,0 +1,66 @@
+#!/usr/bin/python
+"""Train the ablation ladder: one improvement at a time, from the classical VAE to model variant 11.
+
+Each rung changes one thing from the rung before, so each difference in test ELBO is one improvement's share:
+
+    A:     variant 0, discrete Bernoulli,   constant learning rate 1e-4   (the baseline)
+    B:     variant 0, continuous Bernoulli, constant learning rate 1e-4   (B − A: the observation model)
+    C:     variant 0, continuous Bernoulli, cyclical learning rate        (C − B: the cyclical learning rate)
+    full:  variant 11, continuous Bernoulli, cyclical learning rate       (full − C: the architecture work)
+
+The cyclical schedule's bounds are the ones tuned for each variant (see `main.py`), so `full − C` measures the
+architecture work together with the schedule tuned for it. Every rung trains at latent dimension 2 and 20.
+
+From the top-level `randomthought` directory:
+
+    python -m demo.ladder              # every run not yet completed, one after another
+    python -m demo.ladder A-2 B-20     # just these
+
+Each run goes in `demo/output/ladder/<rung>-<latent_dim>/`, with its console output in `train.log` there. A run
+whose `model/final.pt` exists is complete, and is skipped. The figures are written to disk only (the Agg backend).
+"""
+
+import os
+import pathlib
+import subprocess
+import sys
+
+rungs = {"A": ["--variant", "0", "--observation-model", "discrete_bernoulli", "--learning-rate", "1e-4"],
+         "B": ["--variant", "0", "--observation-model", "continuous_bernoulli", "--learning-rate", "1e-4"],
+         "C": ["--variant", "0", "--observation-model", "continuous_bernoulli"],
+         "full": ["--variant", "11", "--observation-model", "continuous_bernoulli"]}
+latent_dims = (2, 20)
+output_root = pathlib.Path("demo/output/ladder")
+
+def runs():
+    """`{name: command-line arguments for demo.main}`, in the ladder's order."""
+    return {f"{rung}-{latent_dim}": [*args, "--latent-dim", str(latent_dim),
+                                     "--output-dir", str(output_root / f"{rung}-{latent_dim}")]
+            for rung, args in rungs.items() for latent_dim in latent_dims}
+
+def main(names):
+    all_runs = runs()
+    unknown = [name for name in names if name not in all_runs]
+    if unknown:
+        sys.exit(f"Unknown runs {unknown}; known: {list(all_runs)}")
+    for name, args in all_runs.items():
+        if names and name not in names:
+            continue
+        output_dir = output_root / name
+        if (output_dir / "model" / "final.pt").is_file():
+            print(f"{name}: complete, skipping")
+            continue
+        # `main.py` clears its output directory at the start, so the log goes beside it until the run is done.
+        log_path = output_root / f"{name}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        print(f"{name}: training; log in {log_path}", flush=True)
+        with open(log_path, "w") as log:
+            status = subprocess.run([sys.executable, "-m", "demo.main", *args], stdout=log, stderr=subprocess.STDOUT,
+                                    env={**os.environ, "MPLBACKEND": "Agg", "PYTHONFAULTHANDLER": "1"}).returncode
+        if status != 0:
+            sys.exit(f"{name}: failed with exit status {status}; see {log_path}")
+        log_path.rename(output_dir / "train.log")
+        print(f"{name}: done", flush=True)
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
