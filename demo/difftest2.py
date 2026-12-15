@@ -160,14 +160,20 @@ def main():
         #   `thing.sum().backward()`, then `a.grad`: ∑_pixels [d/da[thing]]                  -> scalar result
         # https://pytorch.org/docs/stable/autograd.html
         #
-        # NOTE: For the polynomial example, the result should be 8, up to the accuracy of WLSQM:
+        # NOTE: For the polynomial example, with a *scalar* `a`, the result should be 8 per pixel, up to the accuracy of WLSQM:
         #   d/da[@a=1.0] [∇²(a X² + Y)]² = d/da[@a=1.0] [2 a]² = d/da[@a=1.0] [4 a²] = [8 a][@a=1.0] = 8
         out.sum().backward()
         doutda = a.grad  # ∑_pixels [d(out)/da]
         # If we have just one scalar parameter `a`, then we should divide by the number of pixels.
-        # But if we have one `a` for each pixel, then they're independent, and each one only affects its own pixel,
-        # so summing over the pixels already gives the final result.
         # doutda /= resolution**2  # normalize result for scalar `a`
+        #
+        # With one `a` for each pixel, as here, the pixels are *not* independent: WLSQM couples each pixel to the
+        # neighbors in its stencil, so `a[q]` affects the laplacian at every pixel `p` whose stencil reaches `q`.
+        # Writing `L` for the linear map from `Z` to the laplacian, and with `lap = 2` for this `Z`, the gradient is
+        #   d/da[q] ∑_p lap[p]² = ∑_p 2 lap[p] L[p, q] X[q]² = 4 X[q]² ∑_p L[p, q]
+        # In the interior, `L` is translation-invariant, so its column sums equal the sum of its kernel, which is zero
+        # for a derivative operator: the interior gradient is zero. Summed over all `q`, these per-pixel gradients
+        # give back the derivative for a scalar `a`, so their average over the image is still 8.
         doutda = doutda.cpu().numpy()
         print(f"    Average per-pixel value is {np.mean(doutda):0.6g}")
     print(f"    Done in {tim.dt:0.6g}s.")
@@ -225,17 +231,20 @@ def main():
     #     ax = axs[row, col]
     #     plot_one(ax, X, Y, dZ[j].numpy(), title=idx_to_name[j])
 
-    # TODO: The average dout/da value may be correct for pixelwise `a`, but that's only because the huge numerical oscillations near the edges cancel.
-    # TODO: This kind of thing typically happens in numerics when mixing and matching differentiation approaches (e.g. FEM and FDM, or here WLSQM and autodiff).
-    # TODO: See if we can do anything to improve the accuracy here - we'll need a good autodiffed field to actually use WLSQM in a loss function.
+    # Zero in the interior, as explained above, so all of the average of 8 comes from the pixels within reach of the
+    # edges, where the clipped stencils break the translation invariance, and where the values are large. Hence the
+    # signed log scale.
+    #
+    # TODO: The gradient is dominated by the pixels near the edges. A loss built on WLSQM will probably need to mask
+    # or down-weight them; not explored yet.
     plt.figure(2)
     # plt.imshow(doutda[r:-r, r:-r], origin="lower")
     plt.imshow(np.copysign(np.log10(1.0 + np.abs(doutda)), doutda), origin="lower", cmap="RdBu_r")
     plt.colorbar()
-    # Almost zero - should be near 8. So all of the non-zero average comes from the numerical oscillations near the edges,
-    # which isn't useful for training a neural network model.
-    r = int(2 * N - 1)
-    print(np.mean(doutda[r:-r, r:-r]))
+    # The interior mean should be zero. `fit_surrogate` composes two solves, so its laplacian reaches 2⌈N⌉ pixels;
+    # a margin of 2⌈N⌉ + 2 measured zero to 2e-9 in float64, where 2⌈N⌉ did not.
+    r = 2 * int(np.ceil(N)) + 2
+    print(f"    Interior mean, beyond {r} pixels from the edges (should be zero): {np.mean(doutda[r:-r, r:-r]):0.6g}")
 
     plt.show()
 
