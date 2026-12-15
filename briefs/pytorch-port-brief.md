@@ -59,6 +59,11 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
     region of the image. The kernels (`differentiate`, `fit_quadratic`, `fit_linear`, `fit_constant`) either
     lose the edges or extrapolate past them with `padding.py`; `hifi_differentiate` and `hifier_differentiate`
     run a kernel on each edge and corner with a one-sided stencil.
+- **The package's re-exported names are unique, and none is the name of a submodule** (Juha, 2026-12-15:
+  the port is the version break to rectify this). Before it, `randomthought.solve` was `xgesv`'s LU kernel,
+  and the legacy `differentiate` function shadowed the module of that name. `xgesv` now prefixes its names
+  with `lu_`, and the legacy module is not re-exported. `tests/test_package.py` checks the rule, so a CVAE
+  module that breaks it fails there.
 
 ## What there is
 
