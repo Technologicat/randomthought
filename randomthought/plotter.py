@@ -7,8 +7,10 @@ with a quantile grid (useful when using the standard spherical normal latent pri
 __all__ = ["find_adversarial_samples",
            "plot_test_sample_image",
            "plot_elbo",
+           "normal_grid",
            "plot_latent_image",
-           "overlay_datapoints", "remove_overlay"]
+           "overlay_datapoints", "remove_overlay",
+           "plot_manifold"]
 
 from collections import defaultdict
 import math
@@ -21,27 +23,22 @@ import numpy as np
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 
-import tensorflow as tf
-import tensorflow_probability as tfp
-
-# for visualizing learned manifold in latent spaces of dimension > 2
-import sklearn.manifold
-import sklearn.preprocessing
-import openTSNE
-import umap
+import torch
 
 from .cvae import CVAE
 from . import plotutils
-from .util import sorted_by_l2_error
+from .util import eval_mode, sorted_by_l2_error
+
+ArrayLike = typing.Union[np.ndarray, torch.Tensor]
 
 
-def find_adversarial_samples(x: tf.Tensor, labels: typing.Optional[tf.Tensor] = None, *,
+def find_adversarial_samples(x: ArrayLike, labels: typing.Optional[ArrayLike] = None, *,
                              model: CVAE) -> (float, np.array):
     """Find the worst-performing inputs, as measured by l2 error.
 
     We roundtrip `x` through the CVAE, and compute ∑ ‖xhat - x‖_l2 (sum over `N`).
 
-    `x`: tensor of shape `[N, ny, nx, c]`.
+    `x`: array or tensor of shape `[N, c, ny, nx]`.
     `labels`: optional tensor of shape `[N]`, of labels corresponding to `x`.
     `model`: `CVAE` instance, or `None` to use the default instance.
 
@@ -61,7 +58,7 @@ def find_adversarial_samples(x: tf.Tensor, labels: typing.Optional[tf.Tensor] = 
     assert isinstance(model, CVAE)
 
     xhat = model.predict(x)
-    e2s, ks = sorted_by_l2_error(x, xhat, reverse=True)  # descending sort
+    e2s, ks = sorted_by_l2_error(torch.as_tensor(x).to(xhat.device), xhat, reverse=True)  # descending sort
     e = np.sum(np.sqrt(e2s))
 
     if labels is not None:
@@ -73,7 +70,7 @@ def find_adversarial_samples(x: tf.Tensor, labels: typing.Optional[tf.Tensor] = 
     return e, ks
 
 
-def plot_test_sample_image(test_sample: tf.Tensor, *,
+def plot_test_sample_image(test_sample: ArrayLike, *,
                            model: CVAE,
                            custom_title: typing.Optional[str] = "Test samples",
                            epoch: typing.Optional[int] = None,
@@ -82,7 +79,7 @@ def plot_test_sample_image(test_sample: tf.Tensor, *,
                            zoom: float = 1.0) -> None:
     """Plot image of test sample and the corresponding prediction (by feeding the sample through the CVAE).
 
-    `test_sample`: tensor of shape `[N, ny, nx, 1]`.
+    `test_sample`: array or tensor of shape `[N, 1, ny, nx]`.
     `model`: `CVAE` instance, or `None` to use the default instance.
     `custom_title`: optional custom title for the figure.
     `epoch`: if specified, included in the figure title.
@@ -92,12 +89,14 @@ def plot_test_sample_image(test_sample: tf.Tensor, *,
     """
     assert isinstance(model, CVAE)
 
-    batch_size, n_pixels_y, n_pixels_x, n_channels = tf.shape(test_sample).numpy()
+    test_sample = np.asarray(test_sample)
+    batch_size, n_channels, n_pixels_y, n_pixels_x = test_sample.shape
     assert n_channels == 1, f"This function currently assumes grayscale images, got {n_channels} channels"
 
-    mean, logvar = model.encoder(test_sample, training=False)
+    mean, logvar = model.encode(test_sample)
     ignored_eps, z = model.reparameterize(mean, logvar)
-    predictions = model.sample(z, training=False)
+    with torch.no_grad(), eval_mode(model):
+        predictions = model.sample(z).cpu().numpy()
 
     # If `cols` is not given, auto-pick the most appropriate square layout.
     # For illustration, consider for example:
@@ -113,15 +112,15 @@ def plot_test_sample_image(test_sample: tf.Tensor, *,
     image = np.zeros((image_height, image_width))
 
     for i in range(batch_size):
-        x_orig = test_sample[i, :, :, 0]
-        x_hat = predictions[i, :, :, 0]
+        x_orig = test_sample[i, 0, :, :]
+        x_hat = predictions[i, 0, :, :]
         row, base_col = divmod(i, cols)
         col1 = base_col  # original image (input)
         col2 = base_col + cols + 1  # reconstructed image
         image[row * n_pixels_y: (row + 1) * n_pixels_y,
-              col1 * n_pixels_x: (col1 + 1) * n_pixels_x] = x_orig.numpy()
+              col1 * n_pixels_x: (col1 + 1) * n_pixels_x] = x_orig
         image[row * n_pixels_y: (row + 1) * n_pixels_y,
-              col2 * n_pixels_x: (col2 + 1) * n_pixels_x] = x_hat.numpy()
+              col2 * n_pixels_x: (col2 + 1) * n_pixels_x] = x_hat
 
     fig = plt.figure(figno)
     if not fig.axes:
@@ -242,12 +241,12 @@ def normal_grid(n: int = 20, *, kind: str = "quantile", eps: float = 3):
     """
     assert kind in ("linear", "quantile")
 
-    gaussian = tfp.distributions.Normal(0, 1)
-    pmin = gaussian.cdf(-eps)  # cdf(x) := P[X ≤ x], so this is P[x ≤ -εσ], where σ = 1
+    gaussian = torch.distributions.Normal(torch.tensor(0.0, dtype=torch.float64), 1.0)
+    pmin = gaussian.cdf(torch.tensor(-eps, dtype=torch.float64))  # cdf(x) := P[X ≤ x], so this is P[x ≤ -εσ], where σ = 1
 
     if kind == "quantile":  # quantile(p) := {x | P[X ≤ x] = p}
-        # xx = gaussian.quantile(np.linspace(p, 1 - p, n)).numpy()  # yields +inf at ≥ +6σ
-        xx = gaussian.quantile(np.linspace(pmin, 0.5, n // 2 + 1)).numpy()
+        # xx = gaussian.icdf(torch.linspace(pmin, 1 - pmin, n)).numpy()  # yields +inf at ≥ +6σ
+        xx = gaussian.icdf(torch.linspace(float(pmin), 0.5, n // 2 + 1, dtype=torch.float64)).numpy()
         xx_left = xx[:-1]
         xx_right = -xx_left[::-1]
         if n % 2 == 0:
@@ -255,7 +254,7 @@ def normal_grid(n: int = 20, *, kind: str = "quantile", eps: float = 3):
         else:
             xx = np.concatenate((xx_left, [0.0], xx_right))
     else:  # kind == "linear":
-        xmin = gaussian.quantile(pmin)
+        xmin = float(gaussian.icdf(pmin))
         xmax = -xmin
         xx = np.linspace(xmin, xmax, n)
 
@@ -300,14 +299,16 @@ def plot_latent_image(n: int = 20, *,
     grid_x = zz
     grid_y = zz
 
-    for i, yi in enumerate(grid_x):
-        for j, xi in enumerate(grid_y):
-            z = np.array([[xi, yi]])
-            x_decoded = model.sample(z, training=False)
-            digit = tf.reshape(x_decoded[0], (digit_size, digit_size))
+    # Decode the whole grid as one batch. `z[i, j] = (xj, yi)`.
+    zy, zx = np.meshgrid(grid_y, grid_x, indexing="ij")
+    z = torch.as_tensor(np.stack([zx.ravel(), zy.ravel()], axis=-1), dtype=torch.float32, device=model.device)
+    with torch.no_grad(), eval_mode(model):
+        x_decoded = model.sample(z).cpu().numpy().reshape(n, n, digit_size, digit_size)
+    for i in range(n):
+        for j in range(n):
             # flip y so we can use origin="lower" for plotting the complete tiled image
             image[i * digit_size: (i + 1) * digit_size,
-                  j * digit_size: (j + 1) * digit_size] = digit.numpy()[::-1, :]
+                  j * digit_size: (j + 1) * digit_size] = x_decoded[i, j][::-1, :]
 
     fig = plt.figure(figno)
     if not fig.axes:
@@ -369,7 +370,7 @@ def remove_overlay(figno: int = 1):
 
 
 _overlay_callbacks = defaultdict(list)
-def overlay_datapoints(x: tf.Tensor, labels: tf.Tensor, figdata: env, alpha: float = 0.1) -> None:
+def overlay_datapoints(x: ArrayLike, labels: ArrayLike, figdata: env, alpha: float = 0.1) -> None:
     """Overlay the codepoints corresponding to a dataset `x` and `labels` onto the latent space plot.
 
     (This works for any square images encoded into a 2-dimensional latent space.)
@@ -397,21 +398,20 @@ def overlay_datapoints(x: tf.Tensor, labels: tf.Tensor, figdata: env, alpha: flo
     # # temporary results during encoding). We know at least that a size of 64 fits, but 60k doesn't. So
     # # let's just choose something in between.
     # def encode_batched(inputs, batch_size=1024):
-    #     batches = tf.data.Dataset.from_tensor_slices(inputs).batch(batch_size)
+    #     batches = torch.split(torch.as_tensor(inputs), batch_size)
     #     means = []
     #     logvars = []
     #     for x in batches:
     #         mean, logvar = model.encoder(x)
     #         means.append(mean)
     #         logvars.append(logvar)
-    #     mean = tf.concat(means, axis=0)
-    #     logvar = tf.concat(logvars, axis=0)
+    #     mean = torch.cat(means, dim=0)
+    #     logvar = torch.cat(logvars, dim=0)
     #     return mean, logvar
     # mean, logvar = encode_batched(x)
     #
-    # Since the encoder part is a `Model`, we can just:
-    #   https://keras.io/getting_started/faq/#whats-the-difference-between-model-methods-predict-and-call
-    mean, logvar = model.encoder.predict(x, batch_size=1024)
+    # `CVAE.encode` does exactly that:
+    mean, logvar = (t.cpu().numpy() for t in model.encode(x, batch_size=1024))
 
     # --------------------------------------------------------------------------------
     # We need some gymnastics to plot on top of an imshow image; it's easiest to
@@ -676,8 +676,8 @@ def overlay_datapoints(x: tf.Tensor, labels: tf.Tensor, figdata: env, alpha: flo
 #   - On click, find the nearest point in the dimension-reduced representation
 #   - Get the input sample with the same index, show it
 #   - Highlight the corresponding sample on the plot (re-use one `Artist` for this so we can update its position on every click)
-def plot_manifold(x: tf.Tensor,
-                  labels: tf.Tensor,
+def plot_manifold(x: ArrayLike,
+                  labels: ArrayLike,
                   model: CVAE,
                   k: int = 100,
                   alpha: float = 0.2,
@@ -689,9 +689,11 @@ def plot_manifold(x: tf.Tensor,
     Dimension reduction in general is slow. We suggest limiting the amount of data::
 
         n = 4000
-        plot_manifold(test_images[:n, :, :, :], test_labels[:n], model=model)
+        plot_manifold(test_images[:n], test_labels[:n], model=model)
 
-    `x`: tensor of shape [N, 28, 28, 1], containing training and/or test images.
+    Needs the optional `viz` dependencies: scikit-learn, openTSNE, umap-learn.
+
+    `x`: array or tensor of shape [N, 1, 28, 28], containing training and/or test images.
     `labels`: tensor of shape [N], integer labels corresponding to the data points.
     `k`: number of nearest neighbors to consider in dimension reduction algorithms
          that use a neighborhood. Note some algorithms have quadratic cost in `k`.
@@ -731,9 +733,16 @@ def plot_manifold(x: tf.Tensor,
     """
     assert isinstance(model, CVAE)
 
+    # The optional `viz` dependencies; heavy, and needed by nothing else.
+    import sklearn.manifold
+    import sklearn.preprocessing
+    import openTSNE
+    import umap
+
     # Compute latent representation (now `z` has ≥ 3 dimensions)
-    mean, logvar = model.encoder.predict(x, batch_size=1024)
+    mean, logvar = model.encode(x, batch_size=1024)
     ignored_eps, z = model.reparameterize(mean, logvar)
+    z = z.cpu().numpy()
 
     # Scale the latent for postprocessing by dimension reduction
     z = sklearn.preprocessing.MinMaxScaler().fit_transform(z)

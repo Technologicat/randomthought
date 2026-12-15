@@ -19,6 +19,7 @@ from .differentiate import *  # noqa: F401, F403
 from .layers import *  # noqa: F401, F403
 from .padding import *  # noqa: F401, F403
 from .perfstats import *  # noqa: F401, F403
+from .plotter import *  # noqa: F401, F403
 from .plotutils import *  # noqa: F401, F403
 from .resnet import *  # noqa: F401, F403
 from .smoothing import *  # noqa: F401, F403
