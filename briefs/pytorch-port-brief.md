@@ -55,7 +55,7 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
   - **`differentiate.py`**: `prepare`, `solve`, `solve_lu`, the convolution fast path, and `solve_lu_custom`,
     the float16 experiment, which runs on the hand-written batched LU in `xgesv.py`. The experiment found
     float16 too coarse for these systems; it stays as the record of that finding.
-  - **`differentiate_padded.py`**, new: the older algorithms, each fitting with one stencil shared by a whole
+  - **`differentiate_legacy.py`**, new, and not re-exported by the package: the older algorithms, each fitting with one stencil shared by a whole
     region of the image. The kernels (`differentiate`, `fit_quadratic`, `fit_linear`, `fit_constant`) either
     lose the edges or extrapolate past them with `padding.py`; `hifi_differentiate` and `hifier_differentiate`
     run a kernel on each edge and corner with a one-sided stencil.

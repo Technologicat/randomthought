@@ -28,8 +28,7 @@ we operate on a cartesian pixel grid. A complete Cython implementation of WLSQM 
 and documentation, can be found at:
     https://github.com/Technologicat/python-wlsqm
 
-The older algorithms, which extrapolate the image past its edges instead of clipping the stencil there, are in
-`differentiate_padded`.
+The older algorithms, which these supersede, are in `differentiate_legacy`.
 """
 
 __all__ = ["prepare", "solve",  # The recommended algorithm: accurate, fast, uses a lot of VRAM.

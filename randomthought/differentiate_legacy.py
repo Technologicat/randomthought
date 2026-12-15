@@ -1,7 +1,8 @@
 """Older WLSQM differentiation algorithms, each fitting with one stencil shared by a whole region of the image.
 
 Superseded by `differentiate.prepare` and its solvers, which give every pixel near an edge a stencil of its own,
-and are more accurate near the corners. Kept so that results obtained with these remain reproducible.
+and are more accurate near the corners. Kept so that results obtained with these remain reproducible, and not
+re-exported by the package: import them from `randomthought.differentiate_legacy`.
 
 The kernels (`differentiate`, `fit_quadratic`, `fit_linear`, `fit_constant`) fit with one stencil over the whole
 image, so they either lose the edges (`padding="VALID"`), or extrapolate the data past them (`padding="SAME"`).

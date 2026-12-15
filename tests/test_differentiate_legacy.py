@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 
-from randomthought.differentiate_padded import (differentiate, fit_quadratic, fit_linear, fit_constant,
+from randomthought.differentiate_legacy import (differentiate, fit_quadratic, fit_linear, fit_constant,
                                                 hifi_differentiate, hifier_differentiate,
                                                 coeffs_diffonly, coeffs_full)
 
