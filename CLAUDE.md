@@ -5,8 +5,9 @@ MNIST by `demo/main.py`), and a GPU-accelerated WLSQM differentiator for images 
 helpers). The README's PDE accelerator is the motivation, not the contents.
 
 **The port from TensorFlow to PyTorch is in progress**: `briefs/pytorch-port-brief.md` holds the plan, the
-decisions and the order of work. Steps 1–3 are done: the code runs on PyTorch, and the ported CVAE reproduces the
-reference run's test ELBO. Step 4, retraining the 20D model, is next.
+decisions and the order of work. Steps 1–5 are done: the code runs on PyTorch, the ported CVAE reproduces the
+reference run, and the ablation ladder is trained, its runs recorded in `runs/`. Step 6, the README revision, is
+next.
 
 **Re-exported names must be unique, and none may be the name of a submodule**: the package star-imports its
 modules, where a later name silently replaces an earlier one, and a function named like a submodule replaces the

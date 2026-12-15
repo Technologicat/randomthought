@@ -162,6 +162,9 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    randomthought moves from the dormant projects to the active ones, noting that steps 5 and 6 are underway
    (Juha, 2026-12-15).
 5. **Train the ablation ladder**, below, and add its numbers to the README.
+   *Done 2026-12-15*: `python -m demo.ladder`, the runs recorded in `runs/2026-12-15-ladder/`, the results in a
+   draft README subsection. *Done 2026-12-15* for step 4 too: the retrain gave a best test ELBO of 1524.8 against
+   the reference's 1525.1, recorded in `runs/2026-12-15-variant11-20d/`.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation. With that, the
    port is done: say so in the dotclaude repo's `CLAUDE.md` (Juha, 2026-12-15).
 
