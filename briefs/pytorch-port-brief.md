@@ -173,6 +173,7 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    tuned learning-rate bounds for variants 9 and 10–11 only; variants 1–8 get 1e-4 to 2e-3, tested on 7 and 8, so
    the small variants may run off-tune, which the write-up must say. Expected answer, as Juha put it: "not much",
    the big jumps being the observation model and the latent dimension, but how much is the question.
+   It comes before the AMD timing run on the local AI server, if only one fits in a day (Juha, 2026-12-16).
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation. With that, the
    port is done: say so in the dotclaude repo's `CLAUDE.md` (Juha, 2026-12-15).
 
