@@ -173,6 +173,7 @@ class CodeSkip(LazyLayer):
         self.bias = nn.parameter.UninitializedParameter()
 
     def _build(self, x: torch.Tensor, z: torch.Tensor) -> None:
+        self.target_shape = tuple(x.shape[1:])  # `(C, H, W)` of `x`
         self.weight.materialize((math.prod(x.shape[1:]), z.shape[1]))
         self.bias.materialize((math.prod(x.shape[1:]),))
         glorot_uniform_(self.weight)

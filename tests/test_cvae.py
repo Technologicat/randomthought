@@ -2,12 +2,15 @@
 
 import math
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
 
 from randomthought.cvae import (CVAE, CodeSkip, make_codec,
                                 cont_bern_log_norm, log_normal_pdf, log_px_z, elbo_loss)
+
+from conftest import REFERENCE_RUN
 
 def count(module):
     return sum(p.numel() for p in module.parameters())
@@ -184,3 +187,45 @@ def test_bernoulli_loss_uses_logits_stably():
     P = torch.tensor([[-200.0, 200.0]])
     x = torch.tensor([[0.0, 1.0]])
     assert torch.all(torch.isfinite(F.binary_cross_entropy_with_logits(P, x, reduction="none")))
+
+# --------------------------------------------------------------------------------
+# The reference run's trained weights
+
+@pytest.mark.reference
+def test_transplanted_weights_reproduce_the_reference_elbo(monkeypatch):
+    """The reference run's trained 20D model, with its Keras weights loaded into the port, against the best test
+    ELBO the run recorded, 1525.10 (epoch 188).
+
+    The ELBO is a single-sample Monte Carlo estimate, so it varies between evaluations. Ten evaluations of the
+    port over the 10 000 test images gave 1525.00 with a standard deviation of 0.08 (2026-12-15). The tolerance
+    is wider than that, as the run evaluated it in float16 mixed precision, and averaged over batches rather
+    than over images.
+
+    Needs the weights converted by `scripts/keras_weights_to_npz.py` into `reference-run/final.weights.npz`,
+    and downloads MNIST into `data/` if it is not there.
+    """
+    torchvision = pytest.importorskip("torchvision")
+    import keras_weights
+    from randomthought.util import preprocess_images
+
+    path = REFERENCE_RUN / "final.weights.npz"
+    if not path.is_file():
+        pytest.skip(f"{path} not found; make it with scripts/keras_weights_to_npz.py")
+    weights = np.load(path)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    mnist = torchvision.datasets.MNIST(root=REFERENCE_RUN.parent / "data", train=False, download=True)
+    x = torch.as_tensor(preprocess_images(mnist.data.numpy())).to(device)
+
+    def test_elbo():
+        torch.manual_seed(0)
+        model = CVAE(latent_dim=20, variant=11)
+        keras_weights.load_keras_weights(model, weights)
+        model = model.to(device)
+        losses = [model.test_step(batch) * len(batch) for batch in torch.split(x, 512)]
+        return -(sum(losses) / len(x)).item()
+
+    assert abs(test_elbo() - 1525.10) < 1.0
+
+    # Negative control: Keras lays an image out HWC, and loading without reordering into CHW must miss.
+    monkeypatch.setattr(keras_weights, "hwc_to_chw", lambda shape: np.arange(math.prod(shape)))
+    assert abs(test_elbo() - 1525.10) > 10.0, "a wrong element order passes too, so this test cannot see a layout error"
