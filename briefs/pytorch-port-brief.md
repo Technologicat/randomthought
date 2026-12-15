@@ -49,11 +49,15 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
 - **The venv is PDM on Python 3.15** if torch has CUDA wheels for it, otherwise 3.14.
 - **A project `CLAUDE.md` is written in step 1**, holding what is specific to this project: the reference
   run as the oracle, and which tests are local-only.
-- **The differentiator is library code, and every useful variant is ported**: `prepare` with `solve` and
-  `solve_lu`, and the older edge-extrapolating algorithms (`differentiate`, `fit_quadratic`, `fit_linear`,
-  `fit_constant`, `hifi_differentiate`, and `hifier_differentiate`, the low-VRAM alternative) with
-  `padding.py`. Only the float16 experiment goes: `solve_lu_custom` and the hand-written LU in `xgesv.py`
-  that only it uses, float16 being too coarse for these systems, as their own comments found.
+- **The whole differentiator is ported, for scientific repeatability**, older algorithms included. The code
+  marks them deprecated, and `prepare` has a low-VRAM mode of its own, but results obtained with them should
+  stay reproducible.
+  - **`differentiate.py`**: `prepare`, `solve`, `solve_lu`, the convolution fast path, and `solve_lu_custom`,
+    the float16 experiment, which runs on the hand-written batched LU in `xgesv.py`. The experiment found
+    float16 too coarse for these systems; it stays as the record of that finding.
+  - **`differentiate_padded.py`**, new: the older algorithms, which extrapolate past the image edges with
+    `padding.py` where `prepare` clips the stencil at them: `differentiate`, `fit_quadratic`, `fit_linear`,
+    `fit_constant`, `hifi_differentiate` and `hifier_differentiate`.
 
 ## What there is
 
@@ -130,7 +134,8 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    `project-setup` and `ci-setup` skills, copying from chandra. `setup.py` goes. CI installs CPU-only torch
    wheels, as Raven's does.
 2. **The differentiator** (`differentiate.py`, `xgesv.py`, `padding.py`, `smoothing.py`), with its tests.
-   `xgesv.py` goes; `solve_lu` runs on `torch.linalg.lu_factor`/`lu_solve`. Then the convolution fast path for interior pixels, tested against the solve path on the same images.
+   `solve` and `solve_lu` run on `torch.linalg`; `xgesv.py` is ported for `solve_lu_custom` alone. Then the
+   convolution fast path for interior pixels, tested against the solve path on the same images.
 3. **The CVAE**, then the weight-transplant test. Before relying on that test, check that variant 11 in the
    current `cvae.py` and `resnet.py` builds the same network as the run's code in the tarball. From a skim
    the two differ mostly in API and docstrings.
