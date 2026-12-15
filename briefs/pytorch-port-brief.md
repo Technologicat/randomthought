@@ -49,6 +49,11 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
 - **The venv is PDM on Python 3.15** if torch has CUDA wheels for it, otherwise 3.14.
 - **A project `CLAUDE.md` is written in step 1**, holding what is specific to this project: the reference
   run as the oracle, and which tests are local-only.
+- **The differentiator is library code, and every useful variant is ported**: `prepare` with `solve` and
+  `solve_lu`, and the older edge-extrapolating algorithms (`differentiate`, `fit_quadratic`, `fit_linear`,
+  `fit_constant`, `hifi_differentiate`, and `hifier_differentiate`, the low-VRAM alternative) with
+  `padding.py`. Only the float16 experiment goes: `solve_lu_custom` and the hand-written LU in `xgesv.py`
+  that only it uses, float16 being too coarse for these systems, as their own comments found.
 
 ## What there is
 
@@ -125,8 +130,7 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    `project-setup` and `ci-setup` skills, copying from chandra. `setup.py` goes. CI installs CPU-only torch
    wheels, as Raven's does.
 2. **The differentiator** (`differentiate.py`, `xgesv.py`, `padding.py`, `smoothing.py`), with its tests.
-   `xgesv.py` may reduce to `torch.linalg.lu_factor`/`lu_solve`; keep it only if a measurement says so.
-   Then the convolution fast path for interior pixels, tested against the solve path on the same images.
+   `xgesv.py` goes; `solve_lu` runs on `torch.linalg.lu_factor`/`lu_solve`. Then the convolution fast path for interior pixels, tested against the solve path on the same images.
 3. **The CVAE**, then the weight-transplant test. Before relying on that test, check that variant 11 in the
    current `cvae.py` and `resnet.py` builds the same network as the run's code in the tarball. From a skim
    the two differ mostly in API and docstrings.
