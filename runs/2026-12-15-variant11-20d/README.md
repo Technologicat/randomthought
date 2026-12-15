@@ -25,4 +25,5 @@ learning-rate histories are identical, and the test ELBO curves agree to within 
 - `elbo.png`: the run's own plot of that history.
 - `test_sample_final.png`: test images and their reconstructions at the best epoch, 40 of each digit.
 - `test_sample_worstl2_final.png`: the same for the 40 test images of each digit reconstructed worst.
+- `latent_space_final.png`: the codes of 4 000 test images at the best epoch, mapped to 2D by t-SNE.
 - `train.log`: the console output.
