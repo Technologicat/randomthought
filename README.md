@@ -2,9 +2,16 @@
 <img src="img/randomthought-logo.png" alt="Randomthought"/>
 </p>
 
-Development repository for an AI-based reducer-order modeling (ROM) accelerator for partial differential equations (PDEs) in 2D.
+Research code toward an AI-based reduced-order modeling (ROM) accelerator for partial differential equations (PDEs) in 2D.
 
-*As of late 2023, this repository documents a work in progress, of which some components are ready, while others are being developed.*
+The accelerator was the goal, and the project schedule ran out before it was built. What this repository holds are two of its components, each useful on its own:
+
+ - **A test bench for convolutional variational autoencoder (CVAE) ideas from the literature**, trained on the MNIST digits. Together they give a much better ELBO than the classical VAE, from a fairly simple implementation, and an [ablation](#what-each-improvement-contributes) measures what each one contributed: nearly all of it comes from one, the continuous Bernoulli observation model.
+ - **A GPU-accelerated differentiator for images**, which estimates the jacobian and hessian of a bitmap image by the weighted least-squares meshfree (WLSQM) method. In the interior of the image it is a weighted 2D [Savitzky–Golay filter](https://en.wikipedia.org/wiki/Savitzky%E2%80%93Golay_filter), and it is autodifferentiable, so that a physics-based loss can be computed from images a neural network generates.
+
+The [introduction](#introduction) and the [system overview](#system-overview) describe the accelerator as designed, which is the motivation for both.
+
+The code was written in 2023 on TensorFlow and Keras, and ported to [PyTorch](https://pytorch.org/) in December 2026. The port was checked against the original: the original's trained weights, loaded into the port, give the same test ELBO to within its Monte Carlo noise, and a model retrained on the port follows the original's training curve. Both runs are recorded in [`runs/`](runs/).
 
 
 <!-- markdown-toc start - Don't edit this section. Run M-x markdown-toc-refresh-toc -->
@@ -13,6 +20,7 @@ Development repository for an AI-based reducer-order modeling (ROM) accelerator 
 - [Introduction](#introduction)
 - [System overview](#system-overview)
     - [CVAE example: MNIST digits](#cvae-example-mnist-digits)
+        - [What each improvement contributes](#what-each-improvement-contributes)
 - [The weighted least-squares meshfree method (WLSQM)](#the-weighted-least-squares-meshfree-method-wlsqm)
     - [The method](#the-method)
     - [Continuity and accuracy](#continuity-and-accuracy)
@@ -20,11 +28,10 @@ Development repository for an AI-based reducer-order modeling (ROM) accelerator 
     - [Implementation notes](#implementation-notes)
     - [Conclusion](#conclusion)
 - [Dependencies](#dependencies)
-- [Install & uninstall](#install--uninstall)
+- [Install](#install)
     - [From source](#from-source)
+    - [Development setup](#development-setup)
 - [GPU acceleration](#gpu-acceleration)
-    - [Setup](#setup)
-    - [Use](#use)
 - [License](#license)
 - [Etymology](#etymology)
 - [Thanks](#thanks)
@@ -36,7 +43,7 @@ Development repository for an AI-based reducer-order modeling (ROM) accelerator 
 
 ## Introduction
 
-In the engineering sciences community, *digital twins* (DT) have been attracting research attention in the recent years. As of late 2023, one popular definition of the concept is as follows:
+In the engineering sciences community, *digital twins* (DT) have been attracting research attention in the recent years. As of 2023, one popular definition of the concept is as follows:
 
 *A digital twin is defined as a virtual representation of a physical asset enabled through data and simulators for real-time prediction, monitoring, control and optimization of the asset for improved decision making throughout the life cycle of the asset and beyond.* (Rasheed et al., 2020)
 
@@ -62,7 +69,7 @@ This repository stores prototype code, and documents ongoing theoretical and com
 
 ## System overview
 
-**NOTE**: *This section describes the finished system. Details are subject to change as development proceeds.*
+**NOTE**: *This section describes the system as designed. Of it, this repository implements the CVAE and the WLSQM differentiator, and demonstrates computing a physics-based loss from an image ([`demo.difftest2`](demo/difftest2.py)). The FEM-to-image pipeline, the consistency regularization, the physics-informed training and the latent-space time evolution operator are not implemented.*
 
 The desired time-dependent partial differential equations are first solved using FEniCS (see e.g. [`extrafeathers`](https://github.com/Technologicat/extrafeathers)). This produces a series of snapshot FEM solutions, of numerically simulated instantaneous states of the physical system being modeled. These solutions are exported from the solver in both FEniCS and VTK formats.
 
@@ -82,7 +89,7 @@ The value of representation learning lies, rather than in the compression capabi
 
 Another important application of representation learning is as a tool for AI-assisted research. Instead of a human researcher manually grouping data examples and figuring out which features can be used to best explain variation in the dataset, representation learning automates the tedious part of this process. The AI training process automatically groups the data examples and suggests possible features, so that the human researcher can concentrate on interpreting them. This makes it possible to scale up to larger dataset sizes, to find features that might be missed in a manual analysis, and to obtain results faster.
 
-As is popular in AI nowadays, we use a latent-space approach, specifically, a *convolutional variational autoencoder* (CVAE). We implement the CVAE as a Keras `Model`, which itself conforms to the Keras model API, but also exposes its encoder and decoder submodels as separate `Model` instances so that the trained model can be used as a latent-space lossy compressor for data similar enough to the training data.
+As is popular in AI nowadays, we use a latent-space approach, specifically, a *convolutional variational autoencoder* (CVAE). We implement the CVAE as a PyTorch module, which exposes its encoder and decoder as separate modules, so that the trained model can be used as a latent-space lossy compressor for data similar enough to the training data.
 
 <p align="center">
 <img src="img/autoencoder-vae.png" width="50%" alt="Variational autoencoder (VAE)."/> <br/>
@@ -91,7 +98,7 @@ As is popular in AI nowadays, we use a latent-space approach, specifically, a *c
 
 Training the CVAE produces a low-dimensional generative model for synthetic data similar to the training data. The CVAE learns to compress the bitmap images into a *latent representation* (a.k.a. the *code*), which encodes a small number of features that are relevant for the PDE and dataset in question. The latent representation is our reduced-order model (ROM).
 
-To make an AI model with practical value for the present use case, we customize the basic CVAE with several ideas from literature, for example *ResNet blocks* (He et al., 2015a), the PReLU (parametric rectified linear unit) activation (He et al., 2015b), *instance normalization* (Wu and He, 2018), *channel dropout* training (Tompson et al., 2015), the *skip-VAE* (Dieng et al., 2019), and the *consistently regularized VAE* (Sinha and Dieng, 2022).
+To make an AI model with practical value for the present use case, we customize the basic CVAE with several ideas from literature: the *continuous Bernoulli* observation model (Loaiza-Ganem and Cunningham, 2019), a *cyclical learning rate* (Smith, 2017), *ResNet blocks* (He et al., 2015a), the PReLU (parametric rectified linear unit) activation (He et al., 2015b), *instance normalization* (Wu and He, 2018), *channel dropout* training (Tompson et al., 2015), and the *skip-VAE* (Dieng et al., 2019). The design also calls for the *consistently regularized VAE* (Sinha and Dieng, 2022), which is not implemented yet.
 
 Note that even the classical autoencoder produces a code that is, strictly speaking, continuous in the ε-δ sense, and likely also Lipschitz-continuous. However, the Lipschitz constant can be so large as to make the continuity useless in practice. Some "nearby" inputs (in some norm appropriate for the input data) may still map very far from each other in the code space. An important property of the VAE is that it reduces the sensitivity of the code to *arbitrary* small perturbations in the input, so that *all* nearby inputs in the training data are mapped near each other in the latent space. This makes the latent space of a VAE useful as a continuous, low-dimensional representation of the data.
 
@@ -125,7 +132,7 @@ See the schematic illustration below.
 
 ### CVAE example: MNIST digits
 
-Below are some results from applying the CVAE generically (without a physics-based loss) to the *MNIST digits* dataset. The AI was trained using [`demo.main`](demo/main.py), and the plots were produced by [`demo.test_script`](demo/test_script.py). For settings, see [`demo.config`](demo/config.py).
+Below are some results from applying the CVAE generically (without a physics-based loss) to the *MNIST digits* dataset. The AI was trained using [`demo.main`](demo/main.py), and the plots were produced by [`demo.test_script`](demo/test_script.py). For settings, see [`demo.config`](demo/config.py), or `python -m demo.main --help`. The plots and the table of ELBO values by latent dimension are from the original runs, in 2023; the ablation below is from the port.
 
 All of the "handwritten" digits shown in the plots are AI-generated, produced by the trained generative model (the CVAE decoder).
 
@@ -220,6 +227,8 @@ Best test ELBO over 200 epochs, and the shares:
 
 Nearly all of the difference is the observation model. On top of it, the cyclical learning rate and the architecture add 88.7 nats at 2D and 25.5 at 20D; the architecture's share is the larger of the two, and larger at 2D than at 20D.
 
+The ladder does not separate the architecture's own ingredients. During the original development, the impression was that adding depth helped more than adding channels, up to the four convolution stacks of variant 11, after which more channels would have helped more. That was not measured.
+
 Two caveats. First, *B − A is not a gain on a common scale*: rung A trains and is tested on images binarized to {0, 1}, under a discrete likelihood, while rung B uses the grayscale images, under a continuous density. The figure is what the continuous Bernoulli buys on this data, as against the classical setup. Second, *each rung is a single run*, so differences of a few nats are within run-to-run variation. The trained models, their ELBO histories and how they were run are recorded in [`runs/2026-12-15-ladder/`](runs/2026-12-15-ladder/).
 
 Using classical dimension reduction techniques, we can visualize the test dataset (in MNIST digits, 10000 examples) in the latent space, by nonlinearly projecting the data manifold into 2D. See the plot below.
@@ -304,6 +313,8 @@ This section briefly introduces the WLSQM method for meshfree numerical differen
 For computing spatial derivatives of field quantities, local least-squares methods parallelize (asymptotically speaking) as well as classical finite differences do. The price of using WLSQM is that one must solve linear systems to obtain the solution. Nowadays, the linear systems can be solved on the GPU.
 
 In `randomthought`, we use WLSQM to estimate the spatial jacobian and hessian from a 2D bitmap image, to be able to evaluate residuals of PDEs (in 2D) up to second order when given just bitmap images of the solution fields (in `float32` precision). The "local" in "local surrogate model" can mean anything from a radius of 2.5 pixels (in which case, 21 pixels contribute to each local model, including the pixel at the center) to a radius of 40.5 pixels or more (in which case, 5169 pixels contribute to each local model - yes, over 5k). Large radii are capable of averaging away noise in the input data; but small radii are better for fast computation with low memory requirements. For noise-free data, a radius of 2.5 is already fine.
+
+On a regular pixel grid, all interior pixels share one stencil, so the least-squares fit is the same linear map at every interior pixel: a convolution with one fixed kernel for each derivative. That is a weighted 2D version of the [Savitzky–Golay filter](https://en.wikipedia.org/wiki/Savitzky%E2%80%93Golay_filter) (Savitzky and Golay, 1964), which fits a polynomial in a sliding window in the same way. The implementation uses this for a fast path in the interior, `differentiate.solve_fast`. Near the edges, the stencils are clipped to the image, and the fit is solved as a linear system there.
 
 WLSQM belongs to the family of least-squares polynomial approximation methods, as mentioned in the study by Knowles et al. (2014, sec. 3.1), which compares methods for the numerical estimation of the first derivative of 1D noisy data. The authors implement only a simple global method, but they mention *locally weighted polynomial regression*, abbreviated as LOESS or LOWESS, which is a variant of WLSQM with inverse distance weighting.
 
@@ -519,9 +530,9 @@ In `randomthought`, the linear systems for all local models are assembled into a
 
 In practice, to make the most of available numerical precision, inside the algorithm, we apply scalings to the coordinates in each neighborhood, such that the maximum `x` and `y` distances from the center point become `1` (so that `max(|cki|) = 1` and `max(|Aji|) = N`). We operate in scaled space, and at the end, use the chain rule to restore the computed jacobian and hessian to the original input scale. We also scale the data by its absolute maximum value, to operate as close to the range `[-1, 1]` as possible. (The scaled function values will obviously be in this range, but in general, the jacobian and hessian will not.) All results are restored to the original input scale before returning them to the user.
 
-The implementation is fully GPU-accelerated using TensorFlow, and is also autodifferentiable - so that we can e.g. get the sensitivities of the jacobian and hessian with regard to some neural network parameters of a generative model that produces the input bitmap images, for training that model with a gradient-based optimizer. How useful the result from *autodifferentiation of the WLSQM output* is, depends on how exactly the neural network parameters affect the pixels. This is an area that needs to be explored more fully.
+The implementation is fully GPU-accelerated using PyTorch, and is also autodifferentiable - so that we can e.g. get the sensitivities of the jacobian and hessian with regard to some neural network parameters of a generative model that produces the input bitmap images, for training that model with a gradient-based optimizer. How useful the result from *autodifferentiation of the WLSQM output* is, depends on how exactly the neural network parameters affect the pixels. This is an area that needs to be explored more fully.
 
-Note that WLSQM is a separate numerical algorithm, completely independent of TensorFlow's autodifferentiation mechanism. WLSQM can also be used when using a gradient-free optimizer, such as [differential evolution](https://www.tensorflow.org/probability/api_docs/python/tfp/optimizer/differential_evolution_one_step), to train the AI component.
+Note that WLSQM is a separate numerical algorithm, completely independent of PyTorch's autodifferentiation mechanism. WLSQM can also be used when using a gradient-free optimizer, such as [differential evolution](https://en.wikipedia.org/wiki/Differential_evolution), to train the AI component.
 
 We emphasize that the WLSQM method itself is geometry- and topology-agnostic. The GPU-accelerated implementation in `randomthought` is specialized to 2D bitmap images. There is also a generic, CPU-based (Cython-accelerated) WLSQM code available in the separate [`python-wlsqm`](https://github.com/Technologicat/python-wlsqm) repository. The generic code can handle up to 4th order polynomials in 1D, 2D and 3D, on arbitrary point clouds (no topology needed). Beside differentiation, it can also project point cloud data onto a regular grid, by evaluating the fitted surrogate model at the desired meshgrid points.
 
@@ -596,7 +607,9 @@ For the banner, everyone behind Stable Diffusion 1.5 and the [Deliberate](https:
 - Gabriel Loaiza-Ganem and John P. Cunningham. 2019. The continuous Bernoulli: fixing a pervasive error in variational autoencoders. https://arxiv.org/abs/1907.06845
 - M. Raissi, P. Perdikaris, and G. E. Karniadakis. 2018. Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear partial differential equations. *Journal of Computational Physics* **378**, 686–707. https://doi.org/10.1016/j.jcp.2018.10.045
 - A. Rasheed, O. San, T. Kvamsdal. 2020. Digital twin: Values, Challenges and Enablers from a Modelling Perspective. *IEEE Access* **8**, 21980–22012.
+- Abraham Savitzky and M. J. E. Golay. 1964. Smoothing and Differentiation of Data by Simplified Least Squares Procedures. *Analytical Chemistry* **36** (8), 1627–1639. https://doi.org/10.1021/ac60214a047
 - Samarth Sinha and Adji B. Dieng. 2022. Consistency Regularization for Variational Auto-Encoders. https://arxiv.org/abs/2105.14859
+- Leslie N. Smith. 2015 (presented at WACV 2017). Cyclical Learning Rates for Training Neural Networks. https://arxiv.org/abs/1506.01186
 - Florian Stadtman, Adil Rasheed, Trond Kvamsdal, et al. 2023. Digital Twins in Wind Energy: Emerging Technologies and Industry-Informed Future Directions. https://arxiv.org/abs/2304.11405
 - Hiroshi Takahashi, Tomoharu Iwata, Yuki Yamanaka, Masanori Yamada, and Satoshi Yagi. 2019. Variational Autoencoder with Implicit Optimal Priors. https://arxiv.org/abs/1809.05284
 - Jonathan Tompson, Ross Goroshin, Arjun Jain, Yann LeCun, and Christopher Bregler. 2015. Efficient Object Localization Using Convolutional Networks. https://arxiv.org/abs/1411.4280
