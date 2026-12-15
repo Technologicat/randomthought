@@ -47,7 +47,7 @@ import numpy as np
 
 import torch
 
-from .xgesv import permutation_from_pivots, solve as lusolve
+from .xgesv import permutation_from_pivots, lu_solve as lusolve
 
 coeffs_full = {"f": 0, "dx": 1, "dy": 2, "dx2": 3, "dxdy": 4, "dy2": 5}  # for interpreting the output of the solvers
 

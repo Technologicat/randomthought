@@ -10,7 +10,7 @@ The recommended way is:
   1) Ignore the decomposition routines here and use the much faster `torch.linalg.lu_factor`, then convert
      its pivots with `permutation_from_pivots` (its `LU` is in the packed format used here).
   2) Cast your `LU` to the desired dtype.
-  3) If the dtype is not supported by PyTorch's kernels, use the `solve` routine from here.
+  3) If the dtype is not supported by PyTorch's kernels, use the `lu_solve` routine from here.
 
 As usual, we separate the solving process into decomposition and triangular solve stages.
 This allows reusing the decomposition when solving a new RHS with the same matrix
@@ -27,13 +27,13 @@ means it's slower than PyTorch's native kernels - so this can be used for testin
 be enough for your use case, but the performance is likely slower than the native kernel on float32.
 """
 
-__all__ = ["decompose",  # batched, many independent equation systems
-           "solve",
-           "unpack",
+__all__ = ["lu_decompose",  # batched, many independent equation systems
+           "lu_solve",
+           "lu_unpack",
            "permutation_from_pivots",
-           "decompose_one",  # one equation system
-           "solve_one",
-           "unpack_one"]
+           "lu_decompose_one",  # one equation system
+           "lu_solve_one",
+           "lu_unpack_one"]
 
 import typing
 
@@ -43,10 +43,10 @@ import torch
 # --------------------------------------------------------------------------------
 # Batched versions, for many independent equation systems.
 
-def unpack(lu: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
-    """[debug] Decode packed format produced by `decompose`.
+def lu_unpack(lu: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
+    """[debug] Decode packed format produced by `lu_decompose`.
 
-    lu: rank-3 tensor, [batch, n, n]. Batch of packed LU decompositions from `decompose`.
+    lu: rank-3 tensor, [batch, n, n]. Batch of packed LU decompositions from `lu_decompose`.
 
     Returns a tuple of rank-3 tensors, `(l, u)`.
     """
@@ -78,7 +78,7 @@ def permutation_from_pivots(pivots: torch.Tensor) -> torch.Tensor:
     return p
 
 
-def decompose(a: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
+def lu_decompose(a: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
     """LU decompose a batch of `n × n` matrices, using partial pivoting (row swaps).
 
     Produces matrices `L` and `U`, and a row-swapping permutation matrix `P`, such that::
@@ -140,11 +140,11 @@ def decompose(a: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
     return lu, p
 
 
-def solve(lu: torch.Tensor, p: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+def lu_solve(lu: torch.Tensor, p: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """Solve a batch of linear equation systems after the matrices have been LU-decomposed.
 
-    `lu`: rank-3 tensor, [batch, n, n]. Batch of packed LU decompositions from `decompose`.
-    `p`: rank-2 tensor, [batch, n]. Permutation vector from `decompose`.
+    `lu`: rank-3 tensor, [batch, n, n]. Batch of packed LU decompositions from `lu_decompose`.
+    `p`: rank-2 tensor, [batch, n]. Permutation vector from `lu_decompose`.
     `b`: rank-2 tensor, [batch, n]. Right-hand side of `A x = b`.
 
     The equation to be solved is::
@@ -203,35 +203,35 @@ def solve(lu: torch.Tensor, p: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 #
 # Thin wrappers over the batched versions, with a batch of one.
 
-def unpack_one(lu: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
-    """[debug] Decode packed format produced by `decompose_one`.
+def lu_unpack_one(lu: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
+    """[debug] Decode packed format produced by `lu_decompose_one`.
 
-    lu: rank-2 tensor, [n, n]. Packed LU decomposition from `decompose_one`.
+    lu: rank-2 tensor, [n, n]. Packed LU decomposition from `lu_decompose_one`.
 
     Returns a tuple of rank-2 tensors, `(l, u)`.
     """
     if lu.ndim != 2 or lu.shape[0] != lu.shape[1]:
         raise ValueError(f"Expected `lu` to be a tensor of shape [n, n], got {list(lu.shape)}")
-    l, u = unpack(lu.unsqueeze(0))  # noqa: E741 -- `l` is the conventional name of the factor
+    l, u = lu_unpack(lu.unsqueeze(0))  # noqa: E741 -- `l` is the conventional name of the factor
     return l[0], u[0]
 
 
-def decompose_one(a: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
+def lu_decompose_one(a: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
     """LU decompose an `n × n` matrix, using partial pivoting (row swaps).
 
-    Like `decompose`, which see, but for one matrix: `a` is [n, n], and the returned `lu` is [n, n] and `p` is [n].
+    Like `lu_decompose`, which see, but for one matrix: `a` is [n, n], and the returned `lu` is [n, n] and `p` is [n].
     """
     if a.ndim != 2 or a.shape[0] != a.shape[1]:
         raise ValueError(f"Expected `a` to be a tensor of shape [n, n], got {list(a.shape)}")
-    lu, p = decompose(a.unsqueeze(0))
+    lu, p = lu_decompose(a.unsqueeze(0))
     return lu[0], p[0]
 
 
-def solve_one(lu: torch.Tensor, p: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+def lu_solve_one(lu: torch.Tensor, p: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """Solve a linear equation system after the matrix has been LU-decomposed.
 
-    Like `solve`, which see, but for one system: `lu` is [n, n], `p` and `b` are [n], and so is the result.
+    Like `lu_solve`, which see, but for one system: `lu` is [n, n], `p` and `b` are [n], and so is the result.
     """
     if lu.ndim != 2 or lu.shape[0] != lu.shape[1]:
         raise ValueError(f"Expected `lu` to be a tensor of shape [n, n], got {list(lu.shape)}")
-    return solve(lu.unsqueeze(0), p.unsqueeze(0), b.unsqueeze(0))[0]
+    return lu_solve(lu.unsqueeze(0), p.unsqueeze(0), b.unsqueeze(0))[0]
