@@ -1,25 +1,26 @@
 """The CVAE model (convolutional variational autoencoder). To compress is to understand."""
 
-__all__ = ["CVAE",
-           "elbo_loss",
+__all__ = ["make_codec", "Encoder", "Decoder", "CodeSkip",
+           "CVAE",
            "log_normal_pdf",
+           "cont_bern_log_norm",
            "log_px_z",
-           "cont_bern_log_norm"]
+           "elbo_loss"]
 
+import math
 import pathlib
 import typing
 
-import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
-import tensorflow as tf
-
-from unpythonic import prod
-
+from .layers import (Conv2D, Conv2DTranspose, Dense, PReLU, SpatialDropout2D,
+                     LazyLayer, glorot_uniform_)
 from .resnet import (IdentityBlock2D, IdentityBlockTranspose2D,
                      ProjectionBlock2D, ProjectionBlockTranspose2D,
                      ConvolutionBlock2D, ConvolutionBlockTranspose2D,
                      GNDropoutRegularization)
-from .util import clear_and_create_directory
 
 # --------------------------------------------------------------------------------
 # NN architecture
@@ -136,7 +137,75 @@ dropout_fraction = 0.1
 #         This adds a shorter path that promotes the use of different information (vs. going through the decoder ResNet blocks).
 #         Model variant 11 does exactly this.
 
-def make_codec(variant: int, latent_dim: int) -> typing.Tuple[tf.keras.Model, tf.keras.Model]:
+class Encoder(nn.Module):
+    """The encoder of a CVAE: images → `(μ, log σ²)` of the variational posterior qϕ(z|x).
+
+    `cnn`: the convolutional part, ending in a feature map.
+    `latent_dim`: the dimension of the latent space.
+
+    The feature map is flattened, and two `Dense` heads compute `μ` and `log σ²` from it, in float32.
+    """
+    def __init__(self, cnn: nn.Module, *, latent_dim: int):
+        super().__init__()
+        self.cnn = cnn
+        # No activation function in the output layers - we want arbitrary real numbers as output.
+        # The outputs will be interpreted as `(μ, log σ)` for the variational posterior qϕ(z|x).
+        # A uniform distribution for these quantities (from the random initialization of the NN)
+        # is a good prior for unknown location and scale parameters, see e.g.:
+        #   https://en.wikipedia.org/wiki/Principle_of_transformation_groups
+        #   https://en.wikipedia.org/wiki/Principle_of_maximum_entropy
+        self.z_mean = Dense(units=latent_dim)
+        self.z_log_var = Dense(units=latent_dim)
+
+    def forward(self, x: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
+        """`x`: tensor `(N, 1, 28, 28)` → `(mean, logvar)`, each `(N, latent_dim)`, float32."""
+        h = torch.flatten(self.cnn(x), start_dim=1)
+        return self.z_mean(h).float(), self.z_log_var(h).float()
+
+class CodeSkip(LazyLayer):
+    """A skip-connection from the code point `z` into a decoder layer, as in the skip-VAE (Dieng et al., 2019).
+
+    Called as `skip(x, z)`: projects `z` by a dense layer, reshapes it to the shape of `x`, and adds it to `x`.
+    """
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.parameter.UninitializedParameter()
+        self.bias = nn.parameter.UninitializedParameter()
+
+    def _build(self, x: torch.Tensor, z: torch.Tensor) -> None:
+        self.weight.materialize((math.prod(x.shape[1:]), z.shape[1]))
+        self.bias.materialize((math.prod(x.shape[1:]),))
+        glorot_uniform_(self.weight)
+        self.bias.zero_()
+
+    def forward(self, x: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+        return x + F.linear(z, self.weight, self.bias).reshape(x.shape)
+
+class Decoder(nn.Module):
+    """The decoder of a CVAE: code points `z` → parameters `P` of the observation model pθ(x|z), one per pixel.
+
+    `cnn_shape`: `(C, H, W)` of the encoder's CNN output. The input stage maps `z` to that shape:
+                 a `Dense` layer, a `PReLU`, and a reshape.
+    `layers`: the rest, in order. A `CodeSkip` is called as `skip(x, z)`; the others as `layer(x)`.
+
+    The output is float32.
+    """
+    def __init__(self, cnn_shape: typing.Sequence[int], layers: typing.Sequence[nn.Module]):
+        super().__init__()
+        self.cnn_shape = tuple(cnn_shape)
+        self.dense = Dense(units=math.prod(self.cnn_shape))
+        self.act = PReLU()
+        self.layers = nn.ModuleList(layers)
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        """`z`: tensor `(N, latent_dim)` → `P`, tensor `(N, 1, 28, 28)`, float32."""
+        x = self.act(self.dense(z)).reshape(-1, *self.cnn_shape)
+        for layer in self.layers:
+            x = layer(x, z) if isinstance(layer, CodeSkip) else layer(x)
+        # Float32 output, also under mixed precision: the observation model is evaluated in float32.
+        return x.float()
+
+def make_codec(variant: int, latent_dim: int) -> typing.Tuple[Encoder, Decoder]:
     """Set up compatible encoder and decoder neural networks for a CVAE for 2D bitmap image data.
 
     Mainly meant for use by `CVAE.__init__`.
@@ -172,161 +241,148 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[tf.keras.Model, tf
     # Encoder
 
     def make_encoder():
-        encoder_inputs = tf.keras.Input(shape=(28, 28, 1))
+        layers = []  # the CNN part, input 28×28×1, in order
 
-        # # Data augmentation on GPU (used automatically when the encoder is called with `training=True`)
-        # # This is very slow, so let's not do it for now.
-        # x = tf.keras.layers.RandomRotation(factor=(-0.05, 0.05),  # 5% = 18°
-        #                                    fill_mode="constant", fill_value=0.0)(encoder_inputs)
-        # x = tf.keras.layers.RandomTranslation(height_factor=(-0.1, 0.1), width_factor=(-0.1, 0.1),
-        #                                       fill_mode="constant", fill_value=0.0)(x)
-        x = encoder_inputs
+        # Data augmentation on GPU (in Keras, it was used automatically in training mode) was very slow,
+        # so it was not done. In Keras, these layers did it:
+        #   RandomRotation(factor=(-0.05, 0.05), fill_mode="constant", fill_value=0.0)  # 5% = 18°
+        #   RandomTranslation(height_factor=(-0.1, 0.1), width_factor=(-0.1, 0.1), fill_mode="constant", fill_value=0.0)
 
         if variant == 0:  # classical VAE
-            x = tf.keras.layers.Conv2D(filters=32, kernel_size=3, activation="relu",
-                                       strides=2, padding="same")(x)     # 28×28×1 → 14×14×32
-            x = tf.keras.layers.Conv2D(filters=64, kernel_size=3, activation="relu",
-                                       strides=2, padding="same",
-                                       name="cnn_output")(x)             # 14×14×32 → 7×7×64
+            layers.append(Conv2D(filters=32, kernel_size=3, activation="relu",
+                                 strides=2, padding="same"))  # 28×28×1 → 14×14×32
+            layers.append(Conv2D(filters=64, kernel_size=3, activation="relu",
+                                 strides=2, padding="same"))  # 14×14×32 → 7×7×64
 
         elif variant == 1:  # ResNet attempt 1 (performs about as well as attempt 2)
-            x = tf.keras.layers.Conv2D(filters=32, kernel_size=3, activation="relu",
-                                       strides=2, padding="same")(x)                  # 28×28×1 → 14×14×32
-            x = IdentityBlock2D(filters=32, kernel_size=3, bottleneck_factor=1)(x)    # 14×14×32→ 14×14×32
-            x = tf.keras.layers.Conv2D(filters=64, kernel_size=3, activation="relu",
-                                       strides=2, padding="same")(x)                  # 14×14×32 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, bottleneck_factor=1,
-                                name="cnn_output")(x)                                 # 7×7×64 → 7×7×64
+            layers.append(Conv2D(filters=32, kernel_size=3, activation="relu",
+                                 strides=2, padding="same"))                                # 28×28×1 → 14×14×32
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, bottleneck_factor=1))  # 14×14×32→ 14×14×32
+            layers.append(Conv2D(filters=64, kernel_size=3, activation="relu",
+                                 strides=2, padding="same"))                                # 14×14×32 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, bottleneck_factor=1))  # 7×7×64 → 7×7×64
 
         elif variant == 2:  # ResNet attempt 2 - large shallow model, good results
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu",
-                                   bottleneck_factor=1)(x)               # 28×28×1 → 14×14×32
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
-                                bottleneck_factor=1)(x)                  # 14×14×32→ 14×14×32
-            x = ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu",
-                                   bottleneck_factor=1)(x)               # 14×14×32 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
-                                bottleneck_factor=1,
-                                name="cnn_output")(x)                    # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu",
+                                             bottleneck_factor=1))  # 28×28×1 → 14×14×32
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
+                                          bottleneck_factor=1))     # 14×14×32→ 14×14×32
+            layers.append(ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu",
+                                             bottleneck_factor=1))  # 14×14×32 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
+                                          bottleneck_factor=1))     # 7×7×64 → 7×7×64
 
         elif variant == 3:  # ResNet attempt 3 - default bottleneck factor of 4, smaller model, but more blurred output
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu")(x)               # 28×28×1 → 14×14×32
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation="relu")(x)                  # 14×14×32→ 14×14×32
-            x = ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu")(x)               # 14×14×32 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
-                                name="cnn_output")(x)                                             # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu"))  # 28×28×1 → 14×14×32
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation="relu"))     # 14×14×32→ 14×14×32
+            layers.append(ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu"))  # 14×14×32 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu"))     # 7×7×64 → 7×7×64
 
         elif variant == 4:  # ResNet attempt 4
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu")(x)               # 28×28×1 → 14×14×32
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation="relu")(x)                  # 14×14×32→ 14×14×32
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation="relu")(x)                  # 14×14×32→ 14×14×32
-            x = ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu")(x)               # 14×14×32 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu")(x)                  # 7×7×64 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
-                                name="cnn_output")(x)                                             # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu"))  # 28×28×1 → 14×14×32
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation="relu"))     # 14×14×32→ 14×14×32
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation="relu"))     # 14×14×32→ 14×14×32
+            layers.append(ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu"))  # 14×14×32 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu"))     # 7×7×64 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu"))     # 7×7×64 → 7×7×64
 
         elif variant == 5:  # ResNet attempt 5
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu",
-                                   bottleneck_factor=2)(x)               # 28×28×1 → 14×14×32
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
-                                bottleneck_factor=2)(x)                  # 14×14×32 → 14×14×32
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
-                                bottleneck_factor=2)(x)                  # 14×14×32 → 14×14×32
-            x = ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu",
-                                   bottleneck_factor=2)(x)               # 14×14×32 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
-                                bottleneck_factor=2)(x)                  # 7×7×64 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
-                                bottleneck_factor=2,
-                                name="cnn_output")(x)                    # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu",
+                                             bottleneck_factor=2))  # 28×28×1 → 14×14×32
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
+                                          bottleneck_factor=2))     # 14×14×32 → 14×14×32
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
+                                          bottleneck_factor=2))     # 14×14×32 → 14×14×32
+            layers.append(ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu",
+                                             bottleneck_factor=2))  # 14×14×32 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
+                                          bottleneck_factor=2))     # 7×7×64 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
+                                          bottleneck_factor=2))     # 7×7×64 → 7×7×64
 
         elif variant == 6:  # ResNet attempt 6 - deeper network (more layers) - very good results
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu",
-                                   bottleneck_factor=2)(x)                   # 28×28×1 → 14×14×32
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation="relu",
+                                             bottleneck_factor=2))   # 28×28×1 → 14×14×32
             for _ in range(3):
-                x = IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
-                                    bottleneck_factor=2)(x)                  # 14×14×32 → 14×14×32
-            x = ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu",
-                                   bottleneck_factor=2)(x)               # 14×14×32 → 7×7×64
+                layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation="relu",
+                                              bottleneck_factor=2))  # 14×14×32 → 14×14×32
+            layers.append(ConvolutionBlock2D(filters=64, kernel_size=3, activation="relu",
+                                             bottleneck_factor=2))   # 14×14×32 → 7×7×64
             for _ in range(2):
-                x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
-                                    bottleneck_factor=2)(x)                  # 7×7×64 → 7×7×64
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
-                                bottleneck_factor=2,
-                                name="cnn_output")(x)  # like previous two, but only the final CNN block should have this name.
+                layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
+                                              bottleneck_factor=2))  # 7×7×64 → 7×7×64
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation="relu",
+                                          bottleneck_factor=2))  # like previous two, but only the final CNN block should have this name.
 
         elif variant == 7:  # ResNet attempt 7 - wider network (more channels), 959 348 parameters, 4.4GB total VRAM usage (during training, for complete CVAE)
             # According to He et al. (2015), adding depth to a convolution network beyond a certain
             # (problem-dependent) point, accuracy starts to degrade. Instead, adding width (number of
             # channels, i.e. `filters`) can still increase the capacity of the model usefully.
             #   https://arxiv.org/abs/1502.01852
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = ProjectionBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                  bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = ConvolutionBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = ProjectionBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                  bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2,
-                                name="cnn_output")(x)
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(ProjectionBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                            bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(ConvolutionBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(ProjectionBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                            bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
 
         elif variant == 8:  # Dropout experiment - dropout after each spatial level (14×14, 7×7)
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = ProjectionBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                  bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(ProjectionBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                            bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
 
-            x = ConvolutionBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = ProjectionBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                  bottleneck_factor=2)(x)
-            x = IdentityBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction,
-                                        name="cnn_output")(x)
+            layers.append(ConvolutionBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(ProjectionBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                            bottleneck_factor=2))
+            layers.append(IdentityBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
 
         elif variant == 9:  # Dropout experiment 2 - dropout after each ResNet block; best results up to this point (test ELBO 1360)
-            x = ConvolutionBlock2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = ProjectionBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                  bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
+            layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(ProjectionBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                            bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
 
-            x = ConvolutionBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = IdentityBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = ProjectionBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                  bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = IdentityBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction,
-                                        name="cnn_output")(x)
+            layers.append(ConvolutionBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(IdentityBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(ProjectionBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                            bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(IdentityBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
 
         elif variant in (10, 11):  # add another level of feature maps; test ELBO 1362
             # Level 1 - full spatial resolution, low-level feature map (28×28). (New.)
@@ -337,57 +393,56 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[tf.keras.Model, tf
             #
             # So to slightly optimize performance, let's use two-thirds of a bottleneck block,
             # skipping the initial channel mixer.
-            x = tf.keras.layers.Conv2D(filters=16, kernel_size=3, strides=1,
-                                       kernel_initializer="he_normal",
-                                       padding="same")(x)
-            x = tf.keras.layers.PReLU()(x)
-            x = tf.keras.layers.SpatialDropout2D(rate=dropout_fraction)(x)
-            x = tf.keras.layers.Conv2D(filters=32, kernel_size=1,
-                                       kernel_initializer="he_normal",
-                                       padding="same")(x)
-            x = tf.keras.layers.PReLU()(x)
-            x = tf.keras.layers.SpatialDropout2D(rate=dropout_fraction)(x)
-            # x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)  # for some reason, normalizing here breaks the whole NN (will not train usefully)
+            layers.append(Conv2D(filters=16, kernel_size=3, strides=1,
+                                 kernel_initializer="he_normal",
+                                 padding="same"))
+            layers.append(PReLU())
+            layers.append(SpatialDropout2D(rate=dropout_fraction))
+            layers.append(Conv2D(filters=32, kernel_size=1,
+                                 kernel_initializer="he_normal",
+                                 padding="same"))
+            layers.append(PReLU())
+            layers.append(SpatialDropout2D(rate=dropout_fraction))
+            # layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))  # for some reason, normalizing here breaks the whole NN (will not train usefully)
 
             # Then proceed as usual in a ResNet - remix the detected features, at the same number of channels.
             # (AFAIK, the point of remixing at the same spatial resolution is to increase the amount of available nonlinearity.)
-            x = IdentityBlock2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)  # output of level 1
+            layers.append(IdentityBlock2D(filters=32, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))  # output of level 1
 
             # Level 2 - spatial downscale and remix, generate mid-level feature map (14×14)
-            x = ConvolutionBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = IdentityBlock2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)  # output of level 2
+            layers.append(ConvolutionBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(IdentityBlock2D(filters=64, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))  # output of level 2
 
             # Level 3 - spatial downscale and remix, generate high-level feature map (7×7)
-            x = ConvolutionBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                   bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = IdentityBlock2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)  # output of level 3
+            layers.append(ConvolutionBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                             bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(IdentityBlock2D(filters=128, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))  # output of level 3
 
             # Level 4
             # Can't spatially downscale 7×7 any more (reversibly), so we just remix into a higher-dimensional
             # space (more channels) at the same spatial resolution. We already have a lot of channels to use
             # as input, so we hope also this part of the network will learn something useful. :)
-            x = ProjectionBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                  bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = IdentityBlock2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction,
-                                        name="cnn_output")(x)  # final CNN output
+            layers.append(ProjectionBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                            bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(IdentityBlock2D(filters=256, kernel_size=3, activation=PReLU,
+                                          bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))  # final CNN output
 
         else:
             raise ValueError(f"Unknown model variant {variant}, see source code for available models")
 
-        x = tf.keras.layers.Flatten()(x)
-
+        # The `Encoder` flattens the CNN output, and computes `(μ, log σ)` from it.
+        #
         # TODO: How well does this work without the extra Dense layer? Better; let's drop it!
         #
         # # VRAM saving trick from the Keras example: the encoder has *two* outputs: mean and logvar. Hence,
@@ -400,41 +455,25 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[tf.keras.Model, tf
         # # with the extra layer uses *more* VRAM. However, in that scenario it increases the model capacity slightly
         # # (but in practice we get better results if we add more layers in the convolution part instead of making
         # # this one larger).
-        # x = tf.keras.layers.Dense(units=extra_layer_size)(x)
-        # x = tf.keras.layers.PReLU()(x)
+        # layers.append(Dense(units=extra_layer_size))
+        # layers.append(PReLU())
 
-        # No activation function in the output layers - we want arbitrary real numbers as output.
-        # The outputs will be interpreted as `(μ, log σ)` for the variational posterior qϕ(z|x).
-        # A uniform distribution for these quantities (from the random initialization of the NN)
-        # is a good prior for unknown location and scale parameters, see e.g.:
-        #   https://en.wikipedia.org/wiki/Principle_of_transformation_groups
-        #   https://en.wikipedia.org/wiki/Principle_of_maximum_entropy
-        z_mean = tf.keras.layers.Dense(units=latent_dim, name="z_mean", dtype="float32")(x)
-        z_log_var = tf.keras.layers.Dense(units=latent_dim, name="z_log_var", dtype="float32")(x)
-        encoder_outputs = [z_mean, z_log_var]
-
-        return tf.keras.Model(encoder_inputs, encoder_outputs, name="encoder")
+        return Encoder(nn.Sequential(*layers), latent_dim=latent_dim)
 
     # --------------------------------------------------------------------------------
     # Decoder
 
-    def make_decoder():
-        decoder_inputs = tf.keras.Input(shape=(latent_dim,))
+    def make_decoder(cnn_shape):
+        layers = []  # after the `Decoder`'s input stage, in order; a `CodeSkip` also receives the code point `z`
 
         # How well does this work without the extra Dense layer? Better; let's drop it!
         #
         # # Here we add the dense extra layer just for architectural symmetry with the encoder.
-        # x = tf.keras.layers.Dense(units=extra_layer_size)(decoder_inputs)
-        # x = tf.keras.layers.PReLU()(x)
-        x = decoder_inputs
+        # Dense(units=extra_layer_size), then PReLU(), before the `Decoder`'s input stage
 
-        # The size of the final encoder convolution output depends on the model variant.
-        encoder_cnn_output_layer = encoder.get_layer(name="cnn_output")  # `encoder` initialized below before we call `make_decoder`
-        encoder_cnn_final_shape = encoder_cnn_output_layer.output_shape[1:]  # ignore batch dimension
-        x = tf.keras.layers.Dense(units=prod(encoder_cnn_final_shape))(x)
-        x = tf.keras.layers.PReLU()(x)
-        x = tf.keras.layers.Reshape(target_shape=encoder_cnn_final_shape)(x)
-
+        # The `Decoder`'s input stage maps `z` to the shape of the encoder's CNN output, `cnn_shape`,
+        # which depends on the model variant.
+        #
         # Now we are at the point of the architecture where we have the Conv2D output,
         # so let's mirror the encoder architecture to return to the input space.
         #
@@ -443,175 +482,175 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[tf.keras.Model, tf
         # Here we want just something convenient that we can remap as necessary.
 
         if variant == 0:  # Classical VAE
-            x = tf.keras.layers.Conv2DTranspose(filters=32, kernel_size=3, activation="relu",
-                                                strides=2, padding="same")(x)     # 7×7×64 → 14×14×32
-            x = tf.keras.layers.Conv2DTranspose(filters=1, kernel_size=3, strides=2,
-                                                padding="same")(x)                # 14×14×32 → 28×28×1
+            layers.append(Conv2DTranspose(filters=32, kernel_size=3, activation="relu",
+                                          strides=2, padding="same"))  # 7×7×64 → 14×14×32
+            layers.append(Conv2DTranspose(filters=1, kernel_size=3, strides=2,
+                                          padding="same"))             # 14×14×32 → 28×28×1
 
         elif variant == 1:  # ResNet attempt 1 (performs about as well as attempt 2)
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, bottleneck_factor=1)(x)    # 7×7×64 → 7×7×64
-            x = tf.keras.layers.Conv2DTranspose(filters=32, kernel_size=3, activation="relu",
-                                                strides=2, padding="same")(x)                  # 7×7×64 → 14×14×32
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, bottleneck_factor=1)(x)    # 14×14×32 → 14×14×32
-            x = tf.keras.layers.Conv2DTranspose(filters=1, kernel_size=3,
-                                                strides=2, padding="same")(x)                  # 14×14×32 → 28×28×1
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, bottleneck_factor=1))  # 7×7×64 → 7×7×64
+            layers.append(Conv2DTranspose(filters=32, kernel_size=3, activation="relu",
+                                          strides=2, padding="same"))                                # 7×7×64 → 14×14×32
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, bottleneck_factor=1))  # 14×14×32 → 14×14×32
+            layers.append(Conv2DTranspose(filters=1, kernel_size=3,
+                                          strides=2, padding="same"))                                # 14×14×32 → 28×28×1
 
         elif variant == 2:  # ResNet attempt 2 - large shallow model, good results
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
-                                         bottleneck_factor=1)(x)                   # 7×7×64 → 7×7×64
-            x = ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
-                                            bottleneck_factor=1)(x)                # 7×7×64 → 14×14×32
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
-                                         bottleneck_factor=1)(x)                   # 14×14×32 → 14×14×32
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
-                                            bottleneck_factor=1)(x)                # 14×14×32 → 28×28×1
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
+                                                   bottleneck_factor=1))     # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
+                                                      bottleneck_factor=1))  # 7×7×64 → 14×14×32
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
+                                                   bottleneck_factor=1))     # 14×14×32 → 14×14×32
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
+                                                      bottleneck_factor=1))  # 14×14×32 → 28×28×1
 
         elif variant == 3:  # ResNet attempt 3 - default bottleneck factor of 4, smaller model, but more blurred output
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu")(x)     # 7×7×64 → 7×7×64
-            x = ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu")(x)  # 7×7×64 → 14×14×32
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu")(x)     # 14×14×32 → 14×14×32
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3)(x)                      # 14×14×32 → 28×28×1
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu"))     # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu"))  # 7×7×64 → 14×14×32
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu"))     # 14×14×32 → 14×14×32
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3))                      # 14×14×32 → 28×28×1
 
         elif variant == 4:  # ResNet attempt 4
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu")(x)     # 7×7×64 → 7×7×64
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu")(x)     # 7×7×64 → 7×7×64
-            x = ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu")(x)  # 7×7×64 → 14×14×32
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu")(x)     # 14×14×32 → 14×14×32
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu")(x)     # 14×14×32 → 14×14×32
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3)(x)                      # 14×14×32 → 28×28×1
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu"))     # 7×7×64 → 7×7×64
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu"))     # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu"))  # 7×7×64 → 14×14×32
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu"))     # 14×14×32 → 14×14×32
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu"))     # 14×14×32 → 14×14×32
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3))                      # 14×14×32 → 28×28×1
 
         elif variant == 5:  # ResNet attempt 5
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
-                                         bottleneck_factor=2)(x)     # 7×7×64 → 7×7×64
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
-                                         bottleneck_factor=2)(x)     # 7×7×64 → 7×7×64
-            x = ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
-                                            bottleneck_factor=2)(x)  # 7×7×64 → 14×14×32
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
-                                         bottleneck_factor=2)(x)     # 14×14×32 → 14×14×32
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
-                                         bottleneck_factor=2)(x)     # 14×14×32 → 14×14×32
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3)(x)  # 14×14×32 → 28×28×1
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
+                                                   bottleneck_factor=2))          # 7×7×64 → 7×7×64
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
+                                                   bottleneck_factor=2))          # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
+                                                      bottleneck_factor=2))       # 7×7×64 → 14×14×32
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
+                                                   bottleneck_factor=2))          # 14×14×32 → 14×14×32
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
+                                                   bottleneck_factor=2))          # 14×14×32 → 14×14×32
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3))  # 14×14×32 → 28×28×1
 
         elif variant == 6:  # ResNet attempt 6 - deeper network (more layers) - very good results
             for _ in range(3):
-                x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
-                                             bottleneck_factor=2)(x)     # 7×7×64 → 7×7×64
-            x = ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
-                                            bottleneck_factor=2)(x)  # 7×7×64 → 14×14×32
+                layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation="relu",
+                                                       bottleneck_factor=2))      # 7×7×64 → 7×7×64
+            layers.append(ConvolutionBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
+                                                      bottleneck_factor=2))       # 7×7×64 → 14×14×32
             for _ in range(3):
-                x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
-                                             bottleneck_factor=2)(x)     # 14×14×32 → 14×14×32
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3)(x)  # 14×14×32 → 28×28×1
+                layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation="relu",
+                                                       bottleneck_factor=2))      # 14×14×32 → 14×14×32
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3))  # 14×14×32 → 28×28×1
 
         elif variant == 7:  # ResNet attempt 7 - wider network (more channels), 755 810 parameters, 4.4GB total VRAM usage (during training, for complete CVAE)
-            x = IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
-            x = IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ConvolutionBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                            bottleneck_factor=2)(x)
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ProjectionBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
-                                            bottleneck_factor=2)(x)
+            layers.append(IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
+            layers.append(IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ConvolutionBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                      bottleneck_factor=2))
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ProjectionBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
+                                                      bottleneck_factor=2))
 
         elif variant == 8:  # Dropout experiment - dropout after each spatial level (14×14, 7×7)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
-            x = IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ConvolutionBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                            bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
+            layers.append(IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ConvolutionBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                      bottleneck_factor=2))
 
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ProjectionBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
-                                            bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ProjectionBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
+                                                      bottleneck_factor=2))
 
         elif variant == 9:  # Dropout experiment 2 - dropout after each ResNet block; best results up to this point (test ELBO 1360)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = ConvolutionBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                            bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(ConvolutionBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                      bottleneck_factor=2))
 
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = ProjectionBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
-                                            bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(ProjectionBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
+                                                      bottleneck_factor=2))
 
         elif variant == 10:
             # Level 4
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
 
             # Level 3
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = ConvolutionBlockTranspose2D(filters=64, kernel_size=3,
-                                            bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(ConvolutionBlockTranspose2D(filters=64, kernel_size=3,
+                                                      bottleneck_factor=2))
 
             # Level 2
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = ConvolutionBlockTranspose2D(filters=32, kernel_size=3,
-                                            bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(ConvolutionBlockTranspose2D(filters=32, kernel_size=3,
+                                                      bottleneck_factor=2))
 
             # Level 1
-            x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
 
             # The inverse of the final two-thirds of a bottleneck block:
-            # x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = tf.keras.layers.SpatialDropout2D(rate=dropout_fraction)(x)
-            x = tf.keras.layers.Conv2DTranspose(filters=16, kernel_size=1,
-                                                kernel_initializer="he_normal",
-                                                padding="same")(x)
-            x = tf.keras.layers.PReLU()(x)
-            x = tf.keras.layers.SpatialDropout2D(rate=dropout_fraction)(x)
-            x = tf.keras.layers.Conv2DTranspose(filters=1, kernel_size=3, strides=1,
-                                                kernel_initializer="he_normal",
-                                                padding="same")(x)
-            x = tf.keras.layers.PReLU()(x)
+            # layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(SpatialDropout2D(rate=dropout_fraction))
+            layers.append(Conv2DTranspose(filters=16, kernel_size=1,
+                                          kernel_initializer="he_normal",
+                                          padding="same"))
+            layers.append(PReLU())
+            layers.append(SpatialDropout2D(rate=dropout_fraction))
+            layers.append(Conv2DTranspose(filters=1, kernel_size=3, strides=1,
+                                          kernel_initializer="he_normal",
+                                          padding="same"))
+            layers.append(PReLU())
 
         elif variant == 11:  # Otherwise like 10, but with extra skip-connections. Test ELBO 1362.
             # Inspired by skip-VAE of Dieng et al. (2019); connect the code point `z` to the input of each decoder layer.
@@ -619,9 +658,8 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[tf.keras.Model, tf
             # As to how to connect it when we don't use a conditional decoder that can accept concatenated inputs
             # (like the Gated PixelCNN of van den Oord et al., used in the original study), see the code by Dieng et al.:
             #     https://github.com/yoonkim/skip-vae/blob/master/models_img_skip.py
-            # Especially, see the `MLPVAE`, which just projects by a `torch.nn.Linear` layer (the Keras equivalent
-            # of which is a `tf.keras.layers.Dense` with default settings), and then adds the result to `x`,
-            # much like a residual connection.
+            # Especially, see the `MLPVAE`, which just projects by a `torch.nn.Linear` layer (a `Dense` with default
+            # settings), and then adds the result to `x`, much like a residual connection.
             #
             # So we're essentially just setting up classical residual connections. However, by connecting them
             # directly to the decoder inputs (code point `z`), this path is shorter, and thus promotes the use
@@ -630,246 +668,182 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[tf.keras.Model, tf
             # As for the PixelCNN (not used here), see van den Oord et al. (2016):
             #  https://arxiv.org/abs/1606.05328
             #
-            def connect_input(x):
-                # HACK, because no `.numpy()` method available at this stage
-                x_shape = tf.shape(x)._inferred_value[1:]  # ignore batch dimension
-                skip = tf.keras.layers.Dense(units=prod(x_shape))(decoder_inputs)
-                skip = tf.keras.layers.Reshape(target_shape=x_shape)(skip)
-                return tf.keras.layers.Add()([x, skip])
+            # `CodeSkip` is that: a `Dense` from `z`, reshaped to the shape of `x`, and added to `x`.
 
             # Level 4
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=256, rate=dropout_fraction)(x)
-            x = ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                           bottleneck_factor=2)(x)
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
+            layers.append(ProjectionBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                     bottleneck_factor=2))
 
             # Level 3
-            x = connect_input(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=128, rate=dropout_fraction)(x)
-            x = ConvolutionBlockTranspose2D(filters=64, kernel_size=3,
-                                            bottleneck_factor=2)(x)
+            layers.append(CodeSkip())
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=128, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=128, rate=dropout_fraction))
+            layers.append(ConvolutionBlockTranspose2D(filters=64, kernel_size=3,
+                                                      bottleneck_factor=2))
 
             # Level 2
-            x = connect_input(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
-            x = GNDropoutRegularization(groups=64, rate=dropout_fraction)(x)
-            x = ConvolutionBlockTranspose2D(filters=32, kernel_size=3,
-                                            bottleneck_factor=2)(x)
+            layers.append(CodeSkip())
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=64, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
+            layers.append(GNDropoutRegularization(groups=64, rate=dropout_fraction))
+            layers.append(ConvolutionBlockTranspose2D(filters=32, kernel_size=3,
+                                                      bottleneck_factor=2))
 
             # Level 1
-            x = connect_input(x)
-            x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=tf.keras.layers.PReLU,
-                                         bottleneck_factor=2)(x)
+            layers.append(CodeSkip())
+            layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(IdentityBlockTranspose2D(filters=32, kernel_size=3, activation=PReLU,
+                                                   bottleneck_factor=2))
 
             # The inverse of the final two-thirds of a bottleneck block:
-            # x = GNDropoutRegularization(groups=32, rate=dropout_fraction)(x)
-            x = tf.keras.layers.SpatialDropout2D(rate=dropout_fraction)(x)
-            x = tf.keras.layers.Conv2DTranspose(filters=16, kernel_size=1,
-                                                kernel_initializer="he_normal",
-                                                padding="same")(x)
-            x = tf.keras.layers.PReLU()(x)
-            x = tf.keras.layers.SpatialDropout2D(rate=dropout_fraction)(x)
-            x = tf.keras.layers.Conv2DTranspose(filters=1, kernel_size=3, strides=1,
-                                                kernel_initializer="he_normal",
-                                                padding="same")(x)
-            x = tf.keras.layers.PReLU()(x)
+            # layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
+            layers.append(SpatialDropout2D(rate=dropout_fraction))
+            layers.append(Conv2DTranspose(filters=16, kernel_size=1,
+                                          kernel_initializer="he_normal",
+                                          padding="same"))
+            layers.append(PReLU())
+            layers.append(SpatialDropout2D(rate=dropout_fraction))
+            layers.append(Conv2DTranspose(filters=1, kernel_size=3, strides=1,
+                                          kernel_initializer="he_normal",
+                                          padding="same"))
+            layers.append(PReLU())
 
         else:
             raise ValueError(f"Unknown model variant {variant}, see source code for available models")
 
-        # Cast final output of decoder to float32. Important when running under a mixed-precision policy.
-        # We do this also for float32 (it's then a no-op), so that the topology of the NN does not depend on the policy.
-        #
-        # Should use slightly less VRAM, if done here as a separate operation (need at most 2 float32s per pixel)
-        # instead of using float32 as the dtype of the final convolution transpose block (which does actual compute).
-        #   https://tensorflow.org/guide/mixed_precision
-        decoder_outputs = tf.keras.layers.Activation("linear", dtype="float32")(x)  # identity function, cast only
-
-        return tf.keras.Model(decoder_inputs, decoder_outputs, name="decoder")
+        return Decoder(cnn_shape, layers)
 
     encoder = make_encoder()
-    decoder = make_decoder()
+    with torch.no_grad():  # shape the encoder's layers, and find the shape of its CNN output
+        cnn_shape = tuple(encoder.cnn(torch.zeros(1, 1, 28, 28)).shape[1:])
+    decoder = make_decoder(cnn_shape)
+    with torch.no_grad():
+        decoder(torch.zeros(1, latent_dim))
+        encoder(torch.zeros(1, 1, 28, 28))  # and the encoder's heads
     return encoder, decoder
 
 
-class CVAE(tf.keras.Model):
+class CVAE(nn.Module):
     """Convolutional variational autoencoder.
 
-    The optimizer to be used for training should be configured as `model.compile(optimizer=...)`.
+    `latent_dim`: the dimension of the latent space; see `make_codec`.
+    `variant`: which neural network geometry to use; see `make_codec`.
+    `observation_model`: the observation model pθ(x|z), one of:
+        `"continuous_bernoulli"`: continuous Bernoulli (Loaiza-Ganem & Cunningham, 2019), for grayscale data in [0, 1].
+        `"bernoulli"`: discrete Bernoulli, the classical VAE's, for data binarized to {0, 1}.
+                       See `util.preprocess_images` for the binarization.
 
-    This class defines its metrics and losses manually; those should **not** be configured in `compile`.
+    The model is built, and its weights initialized, on construction.
 
     Encoding takes pixel data `x` → parameters of variational posterior qϕ(z|x), namely `(μ, log σ)`
     for a multivariate, diagonal Gaussian. Reparameterization takes those parameters and yields a
     code point `z`. The code point is chosen stochastically, by drawing one sample from qϕ(z|x).
 
     Decoding takes a code point `z` → parameters of observation model pθ(x|z), one value per pixel.
-    Applying a sigmoid to this yields the λ parameter of the continuous Bernoulli distribution,
-    which can be used as the pixel brightness as-is.
+    Applying a sigmoid to this yields the λ parameter of the continuous Bernoulli distribution
+    (or the probability parameter of the discrete one), which can be used as the pixel brightness as-is.
+
+    The tensor layout is NCHW; an image batch is `(N, 1, 28, 28)`.
 
     To encode x → z::
 
-        mean, logvar = model.encoder(x, training=False)  # compute code distribution parameters for given `x`
+        model.eval()  # inference mode: dropout off
+        mean, logvar = model.encoder(x)  # compute code distribution parameters for given `x`
         eps, z = model.reparameterize(mean, logvar)  # draw a single sample from the code distribution
 
     To decode z → xhat::
 
-        xhat = model.sample(z, training=False)
+        xhat = model.sample(z)
 
-    If needed, the encoder and decoder `tf.keras.Model` instances can be separately accessed
-    via the `encoder` and `decoder` attributes.
+    To train, see `train_step` and `test_step`. Save with `save`, load with `CVAE.load`.
     """
 
-    def __init__(self, *, latent_dim=2, variant=7):
+    observation_models = ("continuous_bernoulli", "bernoulli")
+
+    def __init__(self, *, latent_dim: int = 2, variant: int = 7, observation_model: str = "continuous_bernoulli"):
         super().__init__()
+        if observation_model not in self.observation_models:
+            raise ValueError(f"Expected `observation_model` to be one of {self.observation_models}, got '{observation_model}'")
         self.latent_dim = latent_dim
         self.variant = variant
+        self.observation_model = observation_model
         self.encoder, self.decoder = make_codec(variant, latent_dim)
-        # https://keras.io/guides/customizing_what_happens_in_fit/#going-lowerlevel
-        self.loss_tracker = tf.keras.metrics.Mean(name="loss")
 
-    @property
-    def metrics(self):
-        # We list our `Metric` objects here so that `reset_states()` can be
-        # called automatically at the start of each epoch
-        # or at the start of `evaluate()`.
-        # If you don't implement this property, you have to call
-        # `reset_states()` yourself at the time of your choosing.
-        #     https://keras.io/guides/customizing_what_happens_in_fit/#going-lowerlevel
-        return [self.loss_tracker]
-
-    # # We shouldn't need this, because we define `metrics`.
-    # def reset_metrics(self):
-    #     self.loss_tracker.reset_states()
-
-    # --------------------------------------------------------------------------------
-    # Save/load support.
-    #   https://www.tensorflow.org/guide/keras/serialization_and_saving
-    #   https://www.tensorflow.org/tutorials/keras/save_and_load
-    #
-    # To make a custom `Model` saveable in TF 2.12 or later, it must:
-    #   - Provide a `get_config` instance method, which returns a JSON-serializable dictionary of parameters
-    #     that were used to create this instance.
-    #   - Provide a `from_config` class method, which takes such a dictionary and instantiates the model.
-    #     Note it's enough that the constructor sets up the correct NN structure when instantiated with these parameters;
-    #     Keras handles the actual loading of the coefficient data into that NN structure.
-    #   - Preferably, the class should register itself: `@tf.keras.utils.register_keras_serializable(package="MyPackage")`
-    # ...but it only needs to do that if the constructor takes any args that are NOT:
-    #   - bare basic Python types (str, int, ...)
-    #   - Keras objects, which already know how to serialize
-    # If the ctor only takes those types, then there is no need to override anything.
-    #
-    #   - I'm not sure if this is the case anymore, but it used to be (before TF 2.12) that a custom model must also provide a
-    #     `call` method to be saveable. For an autoencoder, such a method is basically useless, except as documentation for
-    #     how to make a full round-trip through the AE.
-    #   - In any case, any code that wishes to call `save` should first force the model to build its graph, with something like::
-    #       model.build((batch_size, 28, 28, 1))
-    #     or alternatively::
-    #       dummy_data = tf.random.uniform((batch_size, 28, 28, 1))
-    #       _ = model(dummy_data)
-    #
-    def get_config(self):
-        config = super().get_config()
+    def get_config(self) -> typing.Dict[str, typing.Any]:
+        """The constructor arguments of this instance, as a `dict`."""
         # The `variant` parameter specifies which actual NN structure is instantiated by our constructor.
         # Once a given `variant` value has been used in a version pushed to GitHub, it should be treated as part of the public API.
         # That is, for backward compatibility, it should forever refer to that NN structure, so that future versions can load old checkpoints.
-        config.update({"latent_dim": self.latent_dim,
-                       "variant": self.variant})
-        return config
-    # # Default implementation - here for reference only. We can use it as-is.
-    # @classmethod
-    # def from_config(cls, config):
-    #     model = cls(**config)
-    #     return model
-    @tf.function
-    def call(self, x, training=None):
-        """Send data batch `x` on a full round-trip through the autoencoder. (Included for API compatibility only.)"""
+        return {"latent_dim": self.latent_dim,
+                "variant": self.variant,
+                "observation_model": self.observation_model}
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Send data batch `x` on a full round-trip through the autoencoder."""
         # See `elbo_loss` for a detailed explanation of the internals.
         # encode to latent representation
-        mean, logvar = self.encoder(x, training=training)  # compute code distribution parameters for given `x`
+        mean, logvar = self.encoder(x)  # compute code distribution parameters for given `x`
         eps, z = self.reparameterize(mean, logvar)  # draw a single sample from the code distribution
         # decode from latent representation
-        xhat = self.sample(z, training=training)
+        xhat = self.sample(z)
         return xhat
 
     # --------------------------------------------------------------------------------
-    # Custom training and testing.
-    #   https://keras.io/getting_started/faq/#what-if-i-need-to-customize-what-fit-does
-    #
-    # Basically (TODO: AFAIK; check, and fix if wrong):
-    #   - Overriding `train_step` customizes what `fit` does
-    #   - Overriding `test_step` customizes what `evaluate` does
-    #   - Overriding `call` customizes what `predict` does, but:
-    #     - if no custom `train_step`, also affects `fit` (which calls the model with `training=True`)
-    #     - if no custom `test_step`, also affects `evaluate` (which calls the model with `training=False`)
+    # Training and testing
 
-    @tf.function
-    def train_step(self, x):
+    def train_step(self, x: torch.Tensor, optimizer: torch.optim.Optimizer, *,
+                   amp_dtype: typing.Optional[torch.dtype] = None,
+                   scaler: typing.Optional[torch.amp.GradScaler] = None) -> torch.Tensor:
         """Execute one training step, computing and applying gradients via backpropagation.
 
-        Supports fp32, fp16 and bf16 precision.
+        Puts the model in training mode.
 
-        `x`: tensor of shape (N, 28, 28, 1); data batch of grayscale pictures
+        `x`: tensor of shape `(N, 1, 28, 28)`; data batch of grayscale pictures
+        `optimizer`: the optimizer to step.
+        `amp_dtype`: `None` (default) for float32, or `torch.float16` or `torch.bfloat16` for mixed precision.
+                     The ELBO is computed in float32 either way.
+        `scaler`: gradient scaler for float16. Required with `torch.float16`; leave as `None` otherwise.
+
+        Returns the loss (the negative ELBO), detached.
         """
-        policy = tf.keras.mixed_precision.global_policy()
-        fp16 = (policy.compute_dtype == "float16")  # fp16 needs loss scaling, fp32 and bf16 do not
-
-        with tf.GradientTape() as tape:
-            loss = elbo_loss(self, x, training=True)  # TODO: maybe should be a method?
-            if fp16:
-                scaled_loss = self.optimizer.get_scaled_loss(loss)  # mixed precision
-
-        # Compute gradients
-        trainable_vars = self.trainable_variables  # https://www.tensorflow.org/api_docs/python/tf/Module
-        if fp16:
-            scaled_gradients = tape.gradient(scaled_loss, trainable_vars)
-            gradients = self.optimizer.get_unscaled_gradients(scaled_gradients)
+        if (amp_dtype == torch.float16) != (scaler is not None):
+            raise ValueError("Expected a `scaler` when `amp_dtype` is `torch.float16`, and none otherwise")
+        self.train()
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device_type=x.device.type, dtype=amp_dtype, enabled=(amp_dtype is not None)):
+            loss = elbo_loss(self, x)
+        if scaler is not None:  # float16 needs loss scaling to keep small gradients from underflowing
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
         else:
-            gradients = tape.gradient(loss, trainable_vars)
+            loss.backward()
+            optimizer.step()
+        return loss.detach()
 
-        # Update weights
-        self.optimizer.apply_gradients(zip(gradients, trainable_vars))
+    @torch.no_grad()
+    def test_step(self, x: torch.Tensor, *, amp_dtype: typing.Optional[torch.dtype] = None) -> torch.Tensor:
+        """Compute the loss (the negative ELBO) of a batch, in inference mode.
 
-        # Compute our own metrics
-        self.loss_tracker.update_state(loss)
+        Puts the model in inference mode, so dropout is off.
 
-        return {m.name: m.result() for m in self.metrics}
-
-    @tf.function
-    def test_step(self, x):
-        """Execute one testing step.
-
-        Note we have no separate target data `y`, because this is an autoencoder.
-
-        `x`: tensor of shape (N, 28, 28, 1); data batch of grayscale pictures
+        `x`, `amp_dtype`: as in `train_step`.
         """
-        self.compute_loss(x)
-        return {m.name: m.result() for m in self.metrics}
-
-    # TODO: is this method correct?
-    @tf.function
-    def compute_loss(self, x):
-        """Compute the total loss for a batch, at inference time.
-
-        Provided for API compatibility.
-        """
-        loss = elbo_loss(self, x, training=False)
-        self.loss_tracker.update_state(loss)
-        return loss
+        self.eval()
+        with torch.autocast(device_type=x.device.type, dtype=amp_dtype, enabled=(amp_dtype is not None)):
+            return elbo_loss(self, x)
 
     # --------------------------------------------------------------------------------
     # Other custom methods, specific to a CVAE.
 
-    @tf.function
-    def reparameterize(self, mean, logvar):
+    def reparameterize(self, mean: torch.Tensor, logvar: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
         """Map code distribution parameters to a code point stochastically.
 
         (μ, log σ) → z
@@ -881,56 +855,46 @@ class CVAE(tf.keras.Model):
         allows keeping the transformation `g` deterministic, thus allowing backpropagation
         through graph nodes involving `z`.
         """
-        # https://datascience.stackexchange.com/questions/51086/valueerror-cannot-convert-a-partially-known-tensorshape-to-a-tensor-256
-        # `tf.shape` is dynamic; `mean.shape` is static (see docstring of `tf.shape`) and
-        # does not work if one of the dimensions is not yet known (e.g. the batch size).
-        # This is important to make the model saveable, because `Model.save` calls the
-        # `call` method with an unspecified batch size (to build the computational graph).
-        #
         # The noise sample is drawn from a unit spherical Gaussian N(μ=0, σ=1), distinct from the latent prior.
-        #
-        # eps = tf.random.normal(shape=mean.shape)
-        eps = tf.random.normal(shape=tf.shape(mean))
-        z = eps * tf.exp(logvar * .5) + mean
+        eps = torch.randn_like(mean)
+        z = eps * torch.exp(logvar * .5) + mean
         return eps, z
 
-    @tf.function
-    def sample(self, z=None, training=None):
+    def sample(self, z: typing.Optional[torch.Tensor] = None) -> torch.Tensor:
         """Sample from the observation model pθ(x|z), returning the pixel-wise means.
 
-        `z`: tf array of size `(batch_size, latent_dim)`.
+        `z`: tensor of size `(batch_size, latent_dim)`.
              If not specified, a batch of 100 random samples is returned.
         """
         if z is None:
             # Sample the code points from the latent prior.
-            z = tf.random.normal(shape=(100, self.latent_dim))
-        P = self.decoder(z, training=training)
-        lam = tf.sigmoid(P)  # probability for discrete Bernoulli; λ parameter of continuous Bernoulli
+            z = torch.randn(100, self.latent_dim, device=next(self.parameters()).device)
+        P = self.decoder(z)
+        lam = torch.sigmoid(P)  # probability for discrete Bernoulli; λ parameter of continuous Bernoulli
         # For the discrete Bernoulli distribution, the mean is the same as the Bernoulli parameter,
         # which is the same as the probability of the output taking on the value 1 (instead of 0).
         # For the continuous Bernoulli distribution, we just return λ as-is (works fine as output in practice).
         return lam
 
     # --------------------------------------------------------------------------------
-    # Deprecated methods
+    # Save/load
 
-    def my_save(self, path: str):
-        """Legacy custom saver, saving the encoder and decoder Functional models separately.
+    def save(self, path: typing.Union[str, pathlib.Path]) -> None:
+        """Save the model's configuration and weights to `path`, for `CVAE.load`."""
+        torch.save({"config": self.get_config(),
+                    "state_dict": self.state_dict()},
+                   pathlib.Path(path).expanduser())
 
-        *DEPRECATED*: Use `model.save("my_snapshot.keras", save_format="keras_v3")` instead.
+    @classmethod
+    def load(cls, path: typing.Union[str, pathlib.Path], *, map_location=None) -> "CVAE":
+        """Load a model saved by `save`.
+
+        `map_location`: as in `torch.load`; e.g. `"cpu"` to load a model saved on a GPU into main memory.
         """
-        clear_and_create_directory(path)
-        p = pathlib.Path(path).expanduser().resolve()
-        self.encoder.save(str(p / "encoder"))
-        self.decoder.save(str(p / "decoder"))
-    def my_load(self, path: str):
-        """Legacy custom loader, loading the encoder and decoder Functional models separately.
-
-        *DEPRECATED*: Use `model = tf.keras.models.load_model("my_snapshot.keras")` instead.
-        """
-        p = pathlib.Path(path).expanduser().resolve()
-        self.encoder = tf.keras.models.load_model(str(p / "encoder"))
-        self.decoder = tf.keras.models.load_model(str(p / "decoder"))
+        data = torch.load(pathlib.Path(path).expanduser(), map_location=map_location, weights_only=True)
+        model = cls(**data["config"])
+        model.load_state_dict(data["state_dict"])
+        return model.to(next(iter(data["state_dict"].values())).device)
 
 # --------------------------------------------------------------------------------
 # Loss function (and its helpers)
@@ -982,9 +946,9 @@ def log_normal_pdf(x, mean, logvar, raxis=1):
     `logvar`: tensor of shape [d]; `log σ` for each dimension
     `raxis`: axis to reduce over (dimensions)
     """
-    log2pi = tf.math.log(2 * np.pi)
-    return tf.reduce_sum(-0.5 * ((x - mean)**2 * tf.exp(-logvar) + logvar + log2pi),
-                         axis=raxis)
+    log2pi = math.log(2 * math.pi)
+    return torch.sum(-0.5 * ((x - mean)**2 * torch.exp(-torch.as_tensor(logvar)) + logvar + log2pi),
+                     dim=raxis)
 
 def cont_bern_log_norm(lam, l_lim=0.49, u_lim=0.51):
     """Compute the log normalizing constant of a continuous Bernoulli distribution.
@@ -999,20 +963,22 @@ def cont_bern_log_norm(lam, l_lim=0.49, u_lim=0.51):
         https://github.com/cunningham-lab/cb_and_cc
     """
     # cut_lam below might appear useless, but it is important to not evaluate log_norm near 0.5
-    # as tf.where evaluates both options, regardless of the value of the condition.
-    cut_lam = tf.where(tf.logical_or(tf.less(lam, l_lim), tf.greater(lam, u_lim)), lam, l_lim * tf.ones_like(lam))
-    log_norm = tf.math.log(tf.abs(2.0 * tf.atanh(1 - 2.0 * cut_lam))) - tf.math.log(tf.abs(1 - 2.0 * cut_lam))
-    taylor = tf.math.log(2.0) + 4.0 / 3.0 * tf.pow(lam - 0.5, 2) + 104.0 / 45.0 * tf.pow(lam - 0.5, 4)
-    return tf.where(tf.logical_or(tf.less(lam, l_lim), tf.greater(lam, u_lim)), log_norm, taylor)
+    # as torch.where evaluates both options, regardless of the value of the condition.
+    # (In the gradient, too: a NaN in the unused branch would poison it.)
+    outside = (lam < l_lim) | (lam > u_lim)
+    cut_lam = torch.where(outside, lam, l_lim * torch.ones_like(lam))
+    log_norm = torch.log(torch.abs(2.0 * torch.atanh(1 - 2.0 * cut_lam))) - torch.log(torch.abs(1 - 2.0 * cut_lam))
+    taylor = math.log(2.0) + 4.0 / 3.0 * (lam - 0.5)**2 + 104.0 / 45.0 * (lam - 0.5)**4
+    return torch.where(outside, log_norm, taylor)
 
-@tf.function
-def log_px_z(model, x, z, training=None):
+def log_px_z(model, x, z):
     """Compute observation log-likelihood `log pθ(x|z)`.
 
     Note this is a probability density, which can be larger than unity,
     so the logarithm may be positive (and large).
 
-    `x`: tensor of shape (N, 28, 28, 1); data batch of grayscale pictures
+    `model`: the `CVAE`. Its `observation_model` chooses the distribution.
+    `x`: tensor of shape (N, 1, 28, 28); data batch of grayscale pictures
          (the observation whose log-likelihood to compute)
     `z`: tensor of shape (N, latent_dim); data batch of code points
          corresopnding to `x` (drawn from variational posterior;
@@ -1041,7 +1007,11 @@ def log_px_z(model, x, z, training=None):
     # return the pixelwise means of that distribution as the decoded picture.
     #
     # For more details, see the VAE tutorial paper by Kingma and Welling (2019, algorithm 2).
-    P = model.decoder(z, training=training)
+    P = model.decoder(z)  # float32, also under autocast
+    with torch.autocast(device_type=P.device.type, enabled=False):  # the density in float32, whatever the caller's precision
+        return _log_px_z(model.observation_model, x.float(), P)
+
+def _log_px_z(observation_model, x, P):
 
     # Evaluate a single-sample Monte Carlo (MC) estimate of the ELBO.
     #
@@ -1059,15 +1029,17 @@ def log_px_z(model, x, z, training=None):
     # In the observation term pθ(x|z), our z sample (which the observation is conditioned on) is drawn from
     # qϕ(z|x), which in turn is conditioned on the input x.
     #
-    # # The original tutorial implementations did it like this:
-    # cross_ent = tf.nn.sigmoid_cross_entropy_with_logits(logits=P, labels=x)
-    # logpx_z = -tf.reduce_sum(cross_ent, axis=[1, 2, 3])  # log pθ(x|z) (observation model)
-
-    # # Discrete Bernoulli, computing pθ(x|z) ourselves explicitly:
-    # p = tf.sigmoid(P)  # interpret decoder output as logits; map into probabilities
-    # p = tf.clip_by_value(p, 1e-4, 1 - 1e-4)  # avoid log(0)
-    # logpx_z = tf.reduce_sum(x * tf.math.log(p) + (1 - x) * tf.math.log(1 - p),
-    #                         axis=[1, 2, 3])  # log pθ(x|z) (observation model)
+    if observation_model == "bernoulli":
+        # Discrete Bernoulli, the classical VAE's, as the original tutorial implementations did it: the decoder
+        # output is the logits, and log pθ(x|z) is the negative binary cross-entropy. For binarized data.
+        #
+        # Computing pθ(x|z) ourselves explicitly would read:
+        #   p = torch.sigmoid(P)  # interpret decoder output as logits; map into probabilities
+        #   p = torch.clamp(p, 1e-4, 1 - 1e-4)  # avoid log(0)
+        #   logpx_z = x * torch.log(p) + (1 - x) * torch.log(1 - p)
+        # but from the logits, PyTorch computes it without the clamp, and without the loss of precision near 0 and 1.
+        logpx_z = -F.binary_cross_entropy_with_logits(P, x, reduction="none")  # log pθ(x|z) (observation model)
+        return torch.sum(logpx_z, dim=[1, 2, 3])
 
     # Continuous Bernoulli - add a log-normalizing constant to make the probability distribution sum to 1,
     # when x is continuous in the interval [0, 1] (instead of discrete in the set {0, 1}).
@@ -1078,20 +1050,19 @@ def log_px_z(model, x, z, training=None):
     #
     # As for how to apply the normalization constant, see the original implementation by Loaiza-Ganem
     # and Cunningham: https://github.com/cunningham-lab/cb_and_cc/blob/master/cb/cb_vae_mnist.ipynb
-    lam = tf.sigmoid(P)  # interpret decoder output as logits; map into λ parameter of continuous Bernoulli
+    lam = torch.sigmoid(P)  # interpret decoder output as logits; map into λ parameter of continuous Bernoulli
 
     # log PDF of continuous Bernoulli
-    lam = tf.clip_by_value(lam, 1e-4, 1 - 1e-4)  # avoid log(0)
-    logpx_z = x * tf.math.log(lam) + (1 - x) * tf.math.log(1 - lam) + cont_bern_log_norm(lam)  # log pθ(x|z) (observation model)
+    lam = torch.clamp(lam, 1e-4, 1 - 1e-4)  # avoid log(0)
+    logpx_z = x * torch.log(lam) + (1 - x) * torch.log(1 - lam) + cont_bern_log_norm(lam)  # log pθ(x|z) (observation model)
 
     # multivariate (pixels of `x`)
     # sum of logs = log of product of pixelwise probability densities
     #             = joint log-probability for independently distributed pixels
-    return tf.reduce_sum(logpx_z, axis=[1, 2, 3])  # log pθ(x|z) (observation model)
+    return torch.sum(logpx_z, dim=[1, 2, 3])  # log pθ(x|z) (observation model)
 
 
-@tf.function
-def elbo_loss(model, x, training=None):
+def elbo_loss(model, x):
     """VAE loss function: negative of the ELBO (evidence lower bound), for a data batch `x`.
 
     Evaluated by drawing a single-sample Monte Carlo estimate. Kingma and Welling (2019) note
@@ -1099,6 +1070,9 @@ def elbo_loss(model, x, training=None):
 
     Note that we can't use any expensive methods here, because this runs in the inner loop of the
     NN optimization.
+
+    The encoder and decoder run in whatever precision the caller's `torch.autocast` sets; the
+    probability densities are evaluated in float32.
     """
     # Without explanation this calculation is overly magic, so let's comment step by step.
 
@@ -1112,7 +1086,7 @@ def elbo_loss(model, x, training=None):
     # We must emphasize that unlike in the classical AE, in a VAE the encoder output is not a single encoded
     # data point z, but rather, parameters for a distribution qϕ(z|x), which for the given x, represents
     # the distribution of such points z.
-    mean, logvar = model.encoder(x, training=training)
+    mean, logvar = model.encoder(x)  # float32, also under autocast
 
     # We could use multiple-sample Monte Carlo; see `negative_log_likelihood` for how to average the samples
     # correctly (we're dealing with log-probabilities, and expectation doesn't commute with log).
@@ -1171,14 +1145,15 @@ def elbo_loss(model, x, training=None):
     # (pixel-wise). Thus we interpret the (again, initially arbitrary) numbers coming from the decoder
     # as logits for a factorized Bernoulli distribution, and plug them in in that role.
     #
-    logpx_z = log_px_z(model, x, z, training=training)
+    logpx_z = log_px_z(model, x, z)
 
     # We choose the latent prior pθ(z) to be a spherical unit Gaussian, N(μ=0, σ=1).
     # Note this spherical unit Gaussian is distinct from the one we used for the noise variable ε.
     # Note also the function `log_normal_pdf` takes `log σ`, not bare `σ`.
-    logpz = log_normal_pdf(z, 0., 0.)                    # log pθ(z)   (latent prior, at *sampled* z)
+    with torch.autocast(device_type=z.device.type, enabled=False):
+        logpz = log_normal_pdf(z, 0., 0.)                    # log pθ(z)   (latent prior, at *sampled* z)
 
-    logqz_x = log_normal_pdf(z, mean, logvar)            # log qϕ(z|x) (variational posterior)
+        logqz_x = log_normal_pdf(z, mean, logvar)            # log qϕ(z|x) (variational posterior)
 
     # Finally, evaluate the ELBO. We have
     #
@@ -1225,6 +1200,6 @@ def elbo_loss(model, x, training=None):
     #
     # Finally, keep in mind that for a continuous distribution p(x), the ELBO may actually take on
     # positive values, because p(x) is then a probability *density*, which may in general exceed 1.
-    elbo = tf.reduce_mean(logpx_z + logpz - logqz_x)
+    elbo = torch.mean(logpx_z + logpz - logqz_x)
 
     return -elbo  # with sign flipped → ELBO loss
