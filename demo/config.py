@@ -8,7 +8,7 @@ fig_format = "png"
 # --------------------------------------------------------------------------------
 # CVAE
 
-latent_dim = 7
+latent_dim = 20
 
 vae_output_dir = "demo/output/vae/"
 

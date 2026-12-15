@@ -48,6 +48,11 @@ def active_units(model, x, *, batch_size=1024, eps=1e-2):
     # its variance. That is what makes the statistic measure whether `u` "changes depending
     # on the observations" (section 5.2), and why the paper can plot `log A_u` (appendix D).
     #
+    # The paper never writes "variance", so this is a reading of its notation, resting on those
+    # two passages. Nothing in the text supports a covariance with the pixels of `x`, which an
+    # earlier version of this function computed: that needs a choice of how to reduce over the
+    # pixels, and an absolute value, neither of which the definition mentions.
+    #
     # The expectation `E[u ~ qϕ(u|x)](u)` is the mean `μ_u` the encoder outputs for `x`. We estimate
     # the variance over the dataset by the sample variance, with Bessel's correction, as the
     # population mean is unknown and the sample mean is used in its place.
