@@ -5,10 +5,8 @@ MNIST by `demo/main.py`), and a GPU-accelerated WLSQM differentiator for images 
 helpers). The README's PDE accelerator is the motivation, not the contents.
 
 **The port from TensorFlow to PyTorch is in progress**: `briefs/pytorch-port-brief.md` holds the plan, the
-decisions and the order of work. A module that still imports TensorFlow is not yet ported, and
-`randomthought/__init__.py` re-exports only the ported ones. Steps 1 and 2 (packaging, the differentiator) are
-done. In step 3, the model is ported (`layers`, `resnet`, `cvae`, `clr`) and reproduces the reference run's test
-ELBO; `plotter`, `perfstats` and the training demo are next.
+decisions and the order of work. Steps 1–3 are done: the code runs on PyTorch, and the ported CVAE reproduces the
+reference run's test ELBO. Step 4, retraining the 20D model, is next.
 
 **Re-exported names must be unique, and none may be the name of a submodule**: the package star-imports its
 modules, where a later name silently replaces an earlier one, and a function named like a submodule replaces the

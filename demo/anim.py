@@ -8,12 +8,10 @@ run this script from the top-level `randomthought` directory as:
 
     python -m demo.anim
 
-!!! Run this script on the CPU; the GPU will easily run out of memory when plotting dataset evolution. !!!
+The model snapshots are loaded on the CPU.
 """
 
-import gc
 import glob
-import importlib
 import os
 import sys
 
@@ -21,22 +19,18 @@ import imageio
 
 from unpythonic import ETAEstimator
 
-import tensorflow as tf
-
 import matplotlib.pyplot as plt
 
-from . import main as main
+from randomthought import CVAE
+
 from .config import (vae_output_dir, fig_format,
                      test_sample_fig_basename, test_sample_anim_filename,
                      latent_space_fig_basename, latent_space_anim_filename,
                      overlay_fig_basename, overlay_anim_filename)
+from .mnist import load_mnist
 from randomthought.plotter import plot_latent_image, overlay_datapoints
-from randomthought.util import preprocess_images
 
-# TODO: refactor dataset config too into `config.py`
-(train_images, train_labels), (test_images, test_labels) = tf.keras.datasets.mnist.load_data()
-train_images = preprocess_images(train_images)
-test_images = preprocess_images(test_images)
+(train_images, train_labels), (test_images, test_labels) = load_mnist()
 
 # Optionally take a directory name from the command line
 # (so that we can create animations of completed models later
@@ -76,21 +70,15 @@ make_animation(f"{data_dir}{latent_space_anim_filename}",
 # --------------------------------------------------------------------------------
 # Plot the evolution of the codepoints corresponding to the training dataset
 
-input_snapshots = sorted(glob.glob(f"{data_dir}model/*.keras"))
+input_snapshots = sorted(glob.glob(f"{data_dir}model/*.pt"))
 est = ETAEstimator(len(input_snapshots), keep_last=10)
 for model_filename in input_snapshots:
     s = model_filename
     s = s[s.rfind("/") + 1:]
-    s = s[:s.rfind(".keras")]
+    s = s[:s.rfind(".pt")]
     epoch_str = s
 
-    # reset the model
-    importlib.reload(main)  # re-instantiate CVAE
-    tf.keras.backend.clear_session()  # clean up dangling tensors
-    gc.collect()  # and make sure they are gone
-
-    # Now we should be able to load a different checkpoint
-    main.model = tf.keras.models.load_model(model_filename)
+    model = CVAE.load(model_filename, map_location="cpu")
 
     plt.close(1)
 
@@ -99,7 +87,7 @@ for model_filename in input_snapshots:
     except ValueError:
         epoch = None
 
-    e = plot_latent_image(21, model=main.model, epoch=epoch)
+    e = plot_latent_image(21, model=model, epoch=epoch)
     overlay_datapoints(train_images, train_labels, e)
 
     fig = plt.figure(1)

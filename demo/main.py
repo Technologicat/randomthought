@@ -1,5 +1,5 @@
 #!/usr/bin/python
-"""Convolutional variational autoencoder (CVAE) implemented in Keras and TensorFlow.
+"""Convolutional variational autoencoder (CVAE), in PyTorch.
 
 This is a simple technology demo, condensed and improved from existing online VAE tutorials,
 that just approximates MNIST digits. The goal is to eventually make a physically informed AI
@@ -52,7 +52,7 @@ Model variants 8 and later are less susceptible to bad random inits. These varia
 instance normalization after each set of ResNet layers, and also a dropout regularizer to improve
 generalization.
 
-The model will be saved in `<output_dir>/model/XXXX.keras`, where `vae_output_dir` is defined in `config.py`,
+The model will be saved in `<output_dir>/model/XXXX.pt`, where `vae_output_dir` is defined in `config.py`,
 and XXXX is either a four-digit epoch number starting from 0001, or "final" for the final result of
 a completed training run.
 
@@ -64,7 +64,8 @@ has been trained:
  - The evolution of the encoding of the dataset.
  - Animations.
 
-How to load the trained model in an IPython session: see `test_script.py`.
+How to load the trained model in an IPython session: `CVAE.load("demo/output/vae/model/final.pt")`;
+see also `test_script.py`.
 The script also makes a datapoint overlay plot just for the final state.
 
 The implementation is based on combining material from these two tutorials:
@@ -94,51 +95,25 @@ Many more can be found in more specific docstrings, and in the source code comme
 # while the process is live. To connect, `python -m unpythonic.net.client localhost`.
 import unpythonic.net.server as repl_server
 
-# TODO: Conform better to the Keras OOP API. Anything left to do?
-#
-#  - `model.fit` (train), `model.evaluate` (test/validate), `model.predict` (infer, full roundtrip through the AE) and `model.save` work as expected.
-#    - NOTE: CVAE uses custom training and test steps, and also the training script (`main.py`) is customized to produce specific visualizations while training.
-#      While we have attempted to support the standard API, some advanced features might not work.
-#
-#  - The `training` flag of `call` is now supported.
-#    - For an autoencoder, `__call__` is basically useless, except for validation, and as documentation of a full round-trip through the AE.
-#      The custom training step of a VAE certainly never uses `__call__`, as computing the ELBO loss requires access to not only `xhat`,
-#      but also to the code point `z`.
-#    - The whole point of an AE is that although the encoder and decoder are trained jointly, they are separate submodels. Being able to invoke
-#      the submodels separately gives us access to the latent representation, which encodes useful high-level features extracted from the training data.
-#    - For the submodels, `__call__` is very useful; use `model.encoder(x)` and `model.decoder(z)` as appropriate.
-#
-#  - Division of responsibilities in Keras between the `__call__` operator and the `call` method:
-#    - `call` is where to implement a user override; the `__call__` operator is for actually calling the model (it internally invokes `call`, plus does extra stuff).
-#      https://stackoverflow.com/questions/57103604/why-keras-use-call-instead-of-call
-#      https://www.tensorflow.org/api_docs/python/tf/keras/Model#call
-#  - The `training` kwarg of `call`:
-#    - Mode control: training or inference. Some layers (e.g. `Dropout`, `BatchNormalization`) behave differently at inference vs. training time.
-#      https://keras.io/getting_started/faq/#whats-the-difference-between-the-training-argument-in-call-and-the-trainable-attribute
-#    - So when calling any NN (in our case, encoder or decoder submodel) manually, we must pass the `training` kwarg.
-
 # TODO: Use an early-stopping criterion to avoid overfitting the training set?
-# TODO: `EarlyStopping` class from the Keras API. Do we need to register some more metrics to use it, or is just the loss enough?
-#  We should register a validation loss?
-#  https://keras.io/getting_started/faq/#how-can-i-interrupt-training-when-the-validation-loss-isnt-decreasing-anymore
+#  The training loop already computes Prechelt's GL and Pk statistics, which are meant for exactly that.
 
 # TODO: Gradient accumulation for really large batches?
 #   - Larger batch size is generally better, because the average (mean) gradient over the training data better reflects the behavior of the data distribution
 #     than the gradient based only on a subset of the training data.
 #     - One caveat (Keskar et al., 2017): numerically, this tends to make the optimizer behave steep minima, which hurts generalization.
 #       https://arxiv.org/abs/1609.04836
-#   - By default, the Keras optimizers make one gradient descent step per batch.
+#   - By default, an optimizer makes one gradient descent step per batch.
 #   - Gradient accumulation and averaging over multiple batches (before performing a gradient descent step) would allow using very large batch sizes
 #     where the whole batch does not fit into VRAM simultaneously, by processing it in several sub-batches (each small enough to fit into VRAM).
-#   - Keras itself does not support gradient accumulation, but there is a wrapper add-on:
-#     https://github.com/run-ai/runai/tree/master/runai/ga
-#     How this interacts with the loss-scaling wrapper is an open question (which order should we nest them in?).
+#   - In PyTorch, accumulating is a matter of calling `backward` on several sub-batches before `optimizer.step`.
+#     With float16, the gradient scaler's `unscale_` and `step` then go after the last sub-batch.
 
 # TODO: For handling experimental data, add denoising, see e.g. https://davidstutz.de/denoising-variational-auto-encoders/
 #   - The implementation is a small modification to the ELBO objective, but the theory behind it is significantly different from the classical VAE.
 #   - Simulation-based data is clean, shouldn't need a denoiser.
 
-# TODO: API: explore how we could implement more of the stochastics via `tensorflow_probability`, could be cleaner.
+# TODO: API: explore how we could implement more of the stochastics via `torch.distributions`, could be cleaner.
 
 # TODO: For use with PDE solution fields:
 #   - Project the PDE solution to a uniform grid (uniform, since we use a convolutional NN)
@@ -160,7 +135,6 @@ import unpythonic.net.server as repl_server
 
 from collections import defaultdict
 import shutil
-import sys
 
 from unpythonic import ETAEstimator, timer
 from unpythonic.env import env
@@ -168,13 +142,14 @@ from unpythonic.env import env
 import numpy as np
 import matplotlib.pyplot as plt
 
-import tensorflow as tf
+import torch
 
 from .config import (latent_dim,
                      vae_output_dir, fig_format,
                      test_sample_fig_basename,
                      latent_space_fig_basename,
                      elbo_fig_filename)
+from .mnist import load_mnist
 from randomthought import clr
 from randomthought.cvae import CVAE
 from randomthought.plotter import (find_adversarial_samples,
@@ -183,14 +158,10 @@ from randomthought.plotter import (find_adversarial_samples,
                                    plot_latent_image,
                                    plot_manifold)
 from randomthought import plotutils
-from randomthought.util import clear_and_create_directory, preprocess_images
+from randomthought.util import clear_and_create_directory
 
 # --------------------------------------------------------------------------------
 # Training config
-
-(train_images, train_labels), (test_images, test_labels) = tf.keras.datasets.mnist.load_data()
-train_images = preprocess_images(train_images)
-test_images = preprocess_images(test_images)
 
 # # DEBUG TESTING
 # variant = 0
@@ -198,6 +169,12 @@ test_images = preprocess_images(test_images)
 
 # Choose the model variant. See `cvae.py`.
 variant = 11
+
+# Choose the observation model: "continuous_bernoulli", or "discrete_bernoulli" (the classical VAE's;
+# the images are then binarized).
+observation_model = "continuous_bernoulli"
+
+(train_images, train_labels), (test_images, test_labels) = load_mnist(discrete=(observation_model == "discrete_bernoulli"))
 
 # test sample visualization
 n_per_class = 40
@@ -216,40 +193,30 @@ n_epochs = 200
 #     total updates = epochs * updates/epoch = epochs * data size / batch size
 #   Thus, for the same data, and all else fixed, keep the ratio `epochs / batch size` constant to keep the training result quality constant?
 #
-# batch_size = 32  # CPU
-if variant <= 7:
-    batch_size = 1024  # 6GB VRAM, fp16, model variant 7; optimal training speed on RTX Quadro 3000 Mobile?
-else:
-    batch_size = 512  # 6GB VRAM, fp32, model variant 7; or fp16, model variant ≥ 8
+# The same for every variant, so that runs of different variants compare.
+batch_size = 512
 
-# Choose dtype policy (which is best depends on your device)
-#   https://tensorflow.org/guide/mixed_precision
-# policy = tf.keras.mixed_precision.Policy("float32")
-# policy = tf.keras.mixed_precision.Policy("mixed_bfloat16")  # RTX 3xxx and later should have the tensor core hardware to accelerate bf16
-policy = tf.keras.mixed_precision.Policy("mixed_float16")  # Quadro 3000 (based on RTX 2xxx chip)
-tf.keras.mixed_precision.set_global_policy(policy)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# Mixed precision: `None` for float32, or `torch.float16` or `torch.bfloat16`.
+# TODO (pytorch-port brief, step 4): choose by measurement: float16 with a gradient scaler, bfloat16, and TF32.
+amp_dtype = None
+scaler = torch.amp.GradScaler(device.type) if amp_dtype == torch.float16 else None  # float16 needs loss scaling
 
 # Set up the optimizer.
 #
 # For a general discussion of NN optimization methods, explaining many of the popular algorithms,
 # see the Deep Learning book by Goodfellow et al. (2016).
 #
-# A Keras `Optimizer` increments `self.iterations` by one every time its `apply_gradients` method is called.
-#   https://www.tensorflow.org/api_docs/python/tf/keras/optimizers/Optimizer
-#
 # One optimizer step processes one batch of input data. Hence, optimizer steps per epoch is:
 with env() as e:  # avoid polluting top-level scope with temporaries
     e.d, e.m = divmod(train_images.shape[0], batch_size)
     steps_per_epoch = e.d + int(e.m > 0)  # last one for leftovers (if number of training samples not divisible by batch size)
 
+# A learning rate schedule is a function of the optimizer step number, counting from 0.
+#
 # # Constant learning rate
-# optimizer = tf.keras.optimizers.Adam(learning_rate=1e-4)
-
-# # Exponentially decaying learning rate
-# decay_epochs = 50  # In the exponential schedule, after each `decay_epochs`, the lr has reached `decay_rate` times its original value.
-# lr_schedule = tf.keras.optimizers.schedules.ExponentialDecay(initial_learning_rate=1e-4,
-#                                                              decay_steps=decay_epochs * steps_per_epoch,
-#                                                              decay_rate=0.25)
+# lr_schedule = lambda step: torch.full(np.shape(step), 1e-4, dtype=torch.float64)
 
 # Cyclical learning rate
 # This accelerates convergence according to Smith (2017):
@@ -289,24 +256,18 @@ lr_schedule = clr.ExponentialCyclicalLearningRate(lr0=INIT_LR,
 # from sys import exit
 # exit(0)
 
-# Choose the optimizer algorithm. This can be any Keras optimizer that takes in a `learning_rate` kwarg.
-# Optimizer = tf.keras.optimizers.SGD  # 5% faster than Adam, and produces clear cycles in the ELBO graphs, but converges slower, and the final result is not as good.
-Optimizer = tf.keras.optimizers.Adam
-
 # --------------------------------------------------------------------------------
 # Main program - model training
 
-print(f"{__name__}: Compute dtype: {policy.compute_dtype}")
-print(f"{__name__}: Variable dtype: {policy.variable_dtype}")
+print(f"{__name__}: Device: {device}; mixed precision: {amp_dtype}")
 
-model = CVAE(latent_dim=latent_dim, variant=variant)
+model = CVAE(latent_dim=latent_dim, variant=variant, observation_model=observation_model).to(device)
 
-optimizer = Optimizer(learning_rate=lr_schedule)
-if policy.compute_dtype == "float16":  # mitigate gradient underflow with fp16
-    optimizer = tf.keras.mixed_precision.LossScaleOptimizer(optimizer)
-model.compile(optimizer=optimizer)  # pass only the optimizer here; the CVAE model implements a custom training step, and handles metrics and losses explicitly.
-
-model.build((batch_size, 28, 28, 1))  # force the model to build its graph so that `model.save` works.
+# Choose the optimizer algorithm. The learning rate given here is overridden by the schedule.
+# `eps` is the reference run's (Keras's default); PyTorch's default is 1e-8.
+# optimizer = torch.optim.SGD(model.parameters(), lr=INIT_LR)  # 5% faster than Adam, and produces clear cycles in the ELBO graphs, but converges slower, and the final result is not as good.
+optimizer = torch.optim.Adam(model.parameters(), lr=INIT_LR, eps=1e-7)
+scheduler = clr.ScheduledLR(optimizer, lr_schedule)
 
 def main():
     # Make preparations
@@ -342,32 +303,25 @@ def main():
     plt.draw()
     plotutils.pause(0.001)
 
-    train_size = train_images.shape[0]  # 60k
-    test_size = test_images.shape[0]  # 10k
+    # The datasets fit on the GPU whole (60 000 images are 188 MB in float32), so they go there once.
+    train_x = torch.as_tensor(train_images, device=device)
+    test_x = torch.as_tensor(test_images, device=device)
 
-    train_dataset = tf.data.Dataset.from_tensor_slices(train_images).shuffle(train_size).batch(batch_size)
-    test_dataset = tf.data.Dataset.from_tensor_slices(test_images).shuffle(test_size).batch(batch_size)
+    def batches(x, *, shuffle):
+        ks = torch.randperm(x.shape[0], device=x.device) if shuffle else torch.arange(x.shape[0], device=x.device)
+        return (x[k] for k in torch.split(ks, batch_size))
 
     # Train the model
 
-    # Keeping the random vector constant for generation (prediction), it will be easier to see the improvement.
-    # num_examples_to_generate = 16
-    # random_vector_for_generation = tf.random.normal(shape=[num_examples_to_generate, latent_dim])
-
-    # # Or... we can pick a sample of the test set for generating the corresponding reconstructed images (roundtrip through the VAE).
-    # num_examples_to_generate = 16
-    # assert num_examples_to_generate <= batch_size
-    # for test_batch in test_dataset.take(1):
-    #     test_sample = test_batch[0:num_examples_to_generate, :, :, :]
-
-    # Or... improving further, pick a sample containing `n` examples from each class.
-    def to_stacked_array(data_dict, n_per_class):  # Helper function: {label0: [image0, ...], ...} -> tensor [N, ny, nx, 1]
+    # Pick a sample containing `n` examples from each class, for generating the corresponding reconstructed
+    # images (roundtrip through the VAE).
+    def to_stacked_array(data_dict, n_per_class):  # Helper function: {label0: [image0, ...], ...} -> array [N, 1, ny, nx]
         data_dict = {k: v[:n_per_class] for k, v in data_dict.items()}  # Cut away any extra examples from each class
         assert all(len(v) == n_per_class for v in data_dict.values())   # The data should have at least the desired number of examples of each class
         sorted_data = sorted(data_dict.items(), key=lambda kv: kv[0])        # Sort classes: 0s first, then 1s, ...
         images_by_class = [v[1] for v in sorted_data]                   # Drop class labels: {label0: [image0, ...], ...} -> [[image0, ...], ...]
-        stacked_by_class = [tf.stack(v) for v in images_by_class]       # Stack within each class: [[ny, nx, 1], ...] -> [K, ny, nx, 1]
-        batched = tf.concat(stacked_by_class, axis=0)                   # Merge the stacks into a single batch
+        stacked_by_class = [np.stack(v) for v in images_by_class]       # Stack within each class: [[1, ny, nx], ...] -> [K, 1, ny, nx]
+        batched = np.concatenate(stacked_by_class, axis=0)              # Merge the stacks into a single batch
         n_classes = len(data_dict)
         assert batched.shape[0] == n_classes * n_per_class
         return batched
@@ -384,20 +338,10 @@ def main():
         return test_sample
     test_sample = prepare_test_sample()
 
-    # # Recipe for finding dict keys from an unknown TF dataset:
-    # # https://stackoverflow.com/questions/48825785/how-can-i-filter-tf-data-dataset-by-specific-values
-    # import json
-    # from google.protobuf.json_format import MessageToJson
-    # for raw_record in no_idea_dataset.take(1):
-    #     example = tf.train.Example()
-    #     example.ParseFromString(raw_record.numpy())
-    #     ##print(example) ##if image it will be toooolong
-    #     m = json.loads(MessageToJson(example))
-    #     print(m['features']['feature'].keys())
-
     # Debug / info
-    model.encoder.summary()
-    model.decoder.summary()
+    print(model)
+    print(f"Parameters: encoder {sum(p.numel() for p in model.encoder.parameters()):,}, "
+          f"decoder {sum(p.numel() for p in model.decoder.parameters()):,}")
 
     def plot_adversarial_sample_image(epoch):
         # Sorted by class (easier to see which classes the CVAE struggles with)
@@ -420,7 +364,7 @@ def main():
         # # Not sorted by class
         # total_l2_error, ks_by_l2_error = find_adversarial_samples(test_images, model=model)
         # n = test_sample.shape[0]  # plot the same total number of samples as in figure 1
-        # test_sample = tf.constant(test_images[ks_by_l2_error[:n], :, :, :])
+        # test_sample = test_images[ks_by_l2_error[:n], :, :, :]
         # mean_l2_error = total_l2_error / test_images.shape[0]  # for the whole test data (not just the adversarial samples)
         # plot_test_sample_image(test_sample,
         #                        model=model,
@@ -467,15 +411,20 @@ def main():
     generalization_losses = []
     training_progresses = []
     best_epoch = 0
+    optimizer_iterations = 0  # optimizer steps taken
     with timer() as tim_total:
         for epoch in range(1, n_epochs + 1):
-            prev_iterations = optimizer.iterations.numpy()
+            prev_iterations = optimizer_iterations
 
-            # SGD (with Adam) using one pass through the training set (with the batches set up previously)
+            # SGD (with Adam) using one pass through the training set, in shuffled batches.
+            # The epoch's loss is the mean of its batch losses.
             with timer() as tim_train:
-                history = model.fit(train_dataset, epochs=1)
-                losses_by_epoch = history.history["loss"]
-                train_loss = losses_by_epoch[0]  # we ran just one epoch (since we loop over epochs manually)
+                losses = []
+                for x in batches(train_x, shuffle=True):
+                    losses.append(model.train_step(x, optimizer, amp_dtype=amp_dtype, scaler=scaler))
+                    scheduler.step()
+                    optimizer_iterations += 1
+                train_loss = torch.stack(losses).mean().item()
                 if np.isnan(train_loss):
                     raise ValueError(f"Training loss became NaN at epoch {epoch}, stopping.")
                 train_elbo = -train_loss
@@ -483,7 +432,8 @@ def main():
 
             # Performance estimation: ELBO on the test set (technically, used as a validation set)
             with timer() as tim_test:
-                test_loss = model.evaluate(test_dataset)
+                test_loss = torch.stack([model.test_step(x, amp_dtype=amp_dtype)
+                                         for x in batches(test_x, shuffle=False)]).mean().item()
                 if np.isnan(test_loss):
                     raise ValueError(f"Test loss became NaN at epoch {epoch}, stopping.")
                 test_elbo = -test_loss
@@ -508,7 +458,7 @@ def main():
                 epochs = np.arange(1, epoch + 1)
                 optimizer_steps = np.arange(0, epoch * steps_per_epoch + 1)
                 lr_epochs = optimizer_steps / steps_per_epoch  # optimizer total step number represented as a fractional epoch number
-                lrs = lr_schedule(optimizer_steps)
+                lrs = lr_schedule(optimizer_steps).numpy()
                 plot_elbo(epochs, train_elbos, test_elbos,
                           epoch=epoch,
                           lr_epochs=lr_epochs, lrs=lrs,
@@ -529,10 +479,10 @@ def main():
                 fig3.canvas.draw_idle()
 
             # Store current learning rate, for visualization/debugging of the learning schedule
-            prev_learning_rate = lr_schedule(prev_iterations)
-            learning_rate = lr_schedule(optimizer.iterations)
+            prev_learning_rate = float(lr_schedule(prev_iterations))
+            learning_rate = float(lr_schedule(optimizer_iterations))
             learning_rates.append(learning_rate)
-            total_iterations = optimizer.iterations.numpy()
+            total_iterations = optimizer_iterations
             epoch_iterations = total_iterations - prev_iterations
 
             # Estimate generalization quality and training progress.
@@ -557,10 +507,7 @@ def main():
 
             # Save the current model coefficients, and some statistics
             with timer() as tim_save:
-                # Use the ".keras" filename extension to save in the new format.
-                #   https://www.tensorflow.org/tutorials/keras/save_and_load
-                model.save(f"{vae_output_dir}model/{epoch:04d}.keras", save_format="keras_v3")
-                # model.my_save(f"{vae_output_dir}model/{epoch:04d}")
+                model.save(f"{vae_output_dir}model/{epoch:04d}.pt")
 
                 np.savez(f"{vae_output_dir}elbo.npz",
                          epochs=epochs,
@@ -571,7 +518,7 @@ def main():
                          generalization_losses=generalization_losses,
                          training_progresses=training_progresses,
                          batch_size=batch_size,
-                         policy=policy.name)
+                         precision=str(amp_dtype or "float32"))
 
             est.tick()
             # dt_avg = sum(est.que) / len(est.que)
@@ -580,8 +527,8 @@ def main():
     print(f"Total wall time for training run: {tim_total.dt:0.6g}s")
 
     # Save the trained model. (Just copy the best epoch, already saved during the training loop.)
-    shutil.copy2(src=f"{vae_output_dir}model/{best_epoch:04d}.keras",
-                 dst=f"{vae_output_dir}model/final.keras")
+    shutil.copy2(src=f"{vae_output_dir}model/{best_epoch:04d}.pt",
+                 dst=f"{vae_output_dir}model/final.pt")
     # Touch a file, with the filename telling the user which epoch was the best one
     descriptive_filename = f"{vae_output_dir}00_best_is_epoch_{best_epoch}_with_ELBO_{round(max_test_elbo)}.txt"
     with open(descriptive_filename, "wt"):
@@ -599,15 +546,6 @@ def main():
 
 
 if __name__ == "__main__":
-    # HACK: If `main.py` is running as main program, but we also import it somewhere, then there will be
-    # two independent copies, and the plotter will get the wrong one when fetching the default model
-    # instance during training. So let's overwrite the other copy. Then the import system will see it as
-    # already imported, and just return the existing instance.
-    #
-    # We only need this hack because the default model instance lives in `main.py`, which is also the
-    # main program for training the model.
-    sys.modules["demo.vae.main"] = sys.modules["__main__"]
-
     # To allow easy access to our global-scope variables in the live REPL session,
     # we make the main module (this module) available as `main` in the REPL scope.
     import sys

@@ -10,8 +10,7 @@ try:
 except PackageNotFoundError:  # running from a source tree without an installed dist
     __version__ = "0.0.0+unknown"
 
-# TODO (pytorch-port brief): re-export each module's public API here, with a star import, as it is ported
-# from TensorFlow. Until then a module still imports TensorFlow, which the package no longer depends on.
+# Each module's public API, re-exported. `differentiate_legacy` is deliberately not: see its docstring.
 
 from .clr import *  # noqa: F401, F403
 from .cvae import *  # noqa: F401, F403

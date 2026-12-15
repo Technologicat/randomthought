@@ -152,7 +152,14 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    the reference weights give a test ELBO of 1525.00 ± 0.08 over ten evaluations, against the recorded 1525.10.
    The weights are read from an `.npz` converted once by `scripts/keras_weights_to_npz.py` (h5py has no 3.15
    wheels, and pyfive now depends on numcodecs, which has none either), so the project needs no HDF5.
-   Next: `plotter`, `perfstats` and `demo/main.py`.
+   *Step 3 done 2026-12-15*: `perfstats`, `plotter` and the demos are ported too, MNIST coming from torchvision
+   (`demo/mnist.py`), and the training loop runs end to end. `amp_dtype` in `demo/main.py` waits for step 4's
+   measurement.
+   **Open: what `perfstats.active_units` computes.** Its comment asks how to read Burda et al.'s
+   `Cov_x(E[u ~ q(u|x)] u)`, and the code computes the covariance of μ_u with the sum of the pixels. The reading
+   proposed in review (2026-12-15) is the variance of μ_u over the dataset, `Var_x(μ_u)`, which needs no pixel
+   reduction and is never negative, and which common implementations compute as `μ.var(dim=0) > 0.01`. Recalled,
+   not checked against the paper: check it there (the `paper-check` skill) before changing the statistic.
 4. **Retrain the 20D model** and compare with the reference.
 5. **Train the ablation ladder**, below, and add its numbers to the README.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation.
