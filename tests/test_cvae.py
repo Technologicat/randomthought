@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from randomthought.cvae import (CVAE, CodeSkip, make_codec,
                                 cont_bern_log_norm, log_normal_pdf, log_px_z, elbo_loss)
 
-from conftest import REFERENCE_RUN
+from conftest import REFERENCE_RECORD, REFERENCE_RUN
 
 def count(module):
     return sum(p.numel() for p in module.parameters())
@@ -201,17 +201,13 @@ def test_transplanted_weights_reproduce_the_reference_elbo(monkeypatch):
     is wider than that, as the run evaluated it in float16 mixed precision, and averaged over batches rather
     than over images.
 
-    Needs the weights converted by `scripts/keras_weights_to_npz.py` into `reference-run/final.weights.npz`,
-    and downloads MNIST into `data/` if it is not there.
+    Downloads MNIST into `data/` if it is not there.
     """
     torchvision = pytest.importorskip("torchvision")
     import keras_weights
     from randomthought.util import preprocess_images
 
-    path = REFERENCE_RUN / "final.weights.npz"
-    if not path.is_file():
-        pytest.skip(f"{path} not found; make it with scripts/keras_weights_to_npz.py")
-    weights = np.load(path)
+    weights = np.load(REFERENCE_RECORD / "final.weights.npz")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     mnist = torchvision.datasets.MNIST(root=REFERENCE_RUN.parent / "data", train=False, download=True)
     x = torch.as_tensor(preprocess_images(mnist.data.numpy())).to(device)

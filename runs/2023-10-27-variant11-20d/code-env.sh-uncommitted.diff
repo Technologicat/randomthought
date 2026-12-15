@@ -1,0 +1,23 @@
+diff --git a/demo/vae/env.sh b/demo/vae/env.sh
+index 6acfa26..de31f12 100755
+--- a/demo/vae/env.sh
++++ b/demo/vae/env.sh
+@@ -41,6 +41,10 @@
+ # May need to install specific versions, e.g.
+ #   pip install nvidia_cudnn_cu11==8.6.0.163
+ # (see error messages, if any, produced when running TensorFlow; should say if there is a version mismatch)
++#
++# pip install tensorflow[and-cuda]
++#
++# pip install nvidia_cuda_nvrtc_cu12 nvidia_cuda_runtime_cu12 nvidia_cublas_cu12 nvidia_cudnn_cu12 nvidia_cufft_cu12 nvidia_curand_cu12 nvidia_cusolver_cu12 nvidia_cusparse_cu12 nvidia_cuda_nvcc_cu12
+ 
+ # ptxas
+ export PATH=$PATH:~/.local/lib/python3.10/site-packages/nvidia/cuda_nvcc/bin
+@@ -60,3 +64,7 @@ export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:~/.local/lib/python3.10/site-packages/nv
+ export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:~/.local/lib/python3.10/site-packages/nvidia/cusolver/lib/
+ export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:~/.local/lib/python3.10/site-packages/nvidia/cusparse/lib/
+ export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:~/.local/lib/python3.10/site-packages/tensorrt/
++export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:~/.local/lib/python3.10/site-packages/tensorrt_libs/
++
++CUDNN_PATH=$(dirname $(python -c "import nvidia.cudnn;print(nvidia.cudnn.__file__)"))
++export LD_LIBRARY_PATH=$CUDNN_PATH/lib:$LD_LIBRARY_PATH

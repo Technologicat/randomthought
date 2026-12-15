@@ -48,10 +48,10 @@ pytest
   ELBO history (contents and provenance in the brief, under *The reference run*). It is gitignored, kept beside
   the code on each dev machine, so tests that need it are marked `reference` and skip where it is absent, as in
   CI. A test that needs a CUDA GPU is marked `gpu` and skips without one.
-- **The weight transplant reads `reference-run/final.weights.npz`**, converted from `final.keras` once per
-  machine, because h5py has no Python 3.15 wheels yet. Run the converter with any Python that has h5py, such as a
-  throwaway 3.14 venv: `python scripts/keras_weights_to_npz.py reference-run/final.keras
-  reference-run/final.weights.npz`. The test skips while the file is absent; it downloads MNIST into `data/`.
+- **Runs worth keeping are recorded in `runs/`**, tracked: the trained weights without the optimizer's state,
+  the ELBO history, the configuration, and which code produced them. The reference run is
+  `runs/2023-10-27-variant11-20d/`, its weights converted from Keras by `scripts/keras_weights_to_npz.py`, which
+  needs h5py and so a Python other than 3.15 for now. The transplant test downloads MNIST into `data/`.
 
 ## Training runs
 

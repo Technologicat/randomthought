@@ -7,7 +7,7 @@ import torch
 from randomthought.clr import (CyclicalLearningRate, Triangular2CyclicalLearningRate,
                                ExponentialCyclicalLearningRate, ScheduledLR)
 
-from conftest import REFERENCE_RUN
+from conftest import REFERENCE_RECORD
 
 @pytest.mark.parametrize("profile", ["linear", "cosine", "smooth"])
 def test_cycle_shape(profile):
@@ -41,11 +41,10 @@ def test_scheduled_lr_runs_step_n_at_schedule_n():
         scheduler.step()
     assert np.allclose(seen, schedule(torch.arange(10)).numpy())
 
-@pytest.mark.reference
 def test_schedule_reproduces_the_reference_run():
     """The reference run's schedule, from its saved optimizer configuration, against the learning rate it recorded
     at the end of each epoch: 118 optimizer steps an epoch, 60 000 images in batches of 512."""
-    history = np.load(REFERENCE_RUN / "elbo.npz")
+    history = np.load(REFERENCE_RECORD / "elbo.npz")
     steps_per_epoch = 118
     assert int(history["optimizer_iterations"]) == 200 * steps_per_epoch
     recorded = history["learning_rates"]
