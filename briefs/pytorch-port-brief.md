@@ -30,6 +30,25 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
 - **The stale docstrings get updated in the port**, starting with `resnet.py`'s claim that `main.py` never
   sets the `training` flag.
 
+## Decided (Juha, 2026-12-15)
+
+- **The ladder holds batch size at 512 on every rung, and keeps each variant's own learning-rate bounds.**
+  `demo/main.py` tied both to the variant. The batch size goes: 1024 for variant ≤ 7 was a speed choice.
+  The bounds stay, because as Juha recalls variant 0 did not train well at variant 11's maximum of 2e-2,
+  which is why the variants have different settings. So *full − C* measures the architecture work together
+  with the schedule tuned for it, and the README says so.
+- **The original 20D training took 1.5–4.5 h on a laptop RTX 3070 Ti**, as Juha recalls the order of magnitude.
+- **Training runs on the work machine's internal dGPU, clock-capped for fan noise.** The eGPU is with the voice lab
+  for about a week. The local AI server is not an option: in the voice lab it trained about 19× slower than
+  the desktop 4090. The machine-level rules (caps, a night mode) live in dotclaude, not in this project.
+- **Mixed precision is chosen by measurement**: fp16 with a gradient scaler, bf16 and TF32, on a short run,
+  fastest wins. Every card in use has bf16. The ELBO, and the continuous Bernoulli log-normalizer above all,
+  stay in fp32 outside autocast.
+- **`demo/visarch.py` is dropped.** opentsne, umap-learn and scikit-learn go into an optional `viz` group.
+- **The venv is PDM on Python 3.15** if torch has CUDA wheels for it, otherwise 3.14.
+- **A project `CLAUDE.md` is written in step 1**, holding what is specific to this project: the reference
+  run as the oracle, and which tests are local-only.
+
 ## What there is
 
 About 10k lines, with roughly 900 TensorFlow/Keras call sites, and no tests.
@@ -116,15 +135,16 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
 
 ## The ablation ladder
 
-Each rung changes one thing, so each difference is one improvement's share. Every rung trains at 2D and at
-20D, up to a couple of GPU hours a run.
+Each rung changes one thing, so each difference is one improvement's share, except that the last also
+brings the learning-rate bounds tuned for variant 11 (see *Decided*, 2026-12-15). Every rung trains at 2D and
+at 20D, at batch size 512, 1.5–4.5 GPU hours a run on a laptop 3070 Ti.
 
 | rung | architecture | observation model | learning rate | isolates |
 |---|---|---|---|---|
 | A | variant 0 | discrete Bernoulli | constant 1e-4 | the baseline |
 | B | variant 0 | continuous Bernoulli | constant 1e-4 | B − A: the observation model |
-| C | variant 0 | continuous Bernoulli | cyclical | C − B: the cyclical learning rate |
-| full | variant 11 | continuous Bernoulli | cyclical | full − C: the architecture work |
+| C | variant 0 | continuous Bernoulli | cyclical, 1e-4 to 2e-3 | C − B: the cyclical learning rate |
+| full | variant 11 | continuous Bernoulli | cyclical, 2e-4 to 2e-2 (20D), 1e-2 (2D) | full − C: the architecture work |
 
 The constant rate is the `Adam(learning_rate=1e-4)` that `demo/main.py` keeps commented out. "Full" is the
 retrain of step 4.
