@@ -1,6 +1,7 @@
 """The CVAE: the network geometries, the ELBO and its densities, training, and saving."""
 
 import math
+import pathlib
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ import torch.nn.functional as F
 from randomthought.cvae import (CVAE, CodeSkip, make_codec,
                                 cont_bern_log_norm, log_normal_pdf, log_px_z, elbo_loss)
 
-from conftest import REFERENCE_RECORD, REFERENCE_RUN
+from conftest import DATA, REFERENCE_RECORD
 
 def count(module):
     return sum(p.numel() for p in module.parameters())
@@ -98,6 +99,14 @@ def test_bernoulli_observation_model_is_negative_binary_cross_entropy():
 def test_unknown_observation_model():
     with pytest.raises(ValueError):
         CVAE(variant=0, observation_model="gaussian")
+
+def test_float64_model_stays_float64():
+    """The upcast that keeps mixed precision's outputs in float32 must not downcast a float64 model."""
+    model = CVAE(latent_dim=2, variant=11).double().eval()
+    x = torch.rand(2, 1, 28, 28, dtype=torch.float64)
+    mean, logvar = model.encoder(x)
+    assert mean.dtype == logvar.dtype == model.decoder(mean).dtype == torch.float64
+    assert elbo_loss(model, x).dtype == torch.float64
 
 def test_elbo_is_float32_under_autocast():
     torch.manual_seed(0)
@@ -191,7 +200,41 @@ def test_bernoulli_loss_uses_logits_stably():
 # --------------------------------------------------------------------------------
 # The reference run's trained weights
 
-@pytest.mark.reference
+GOLDEN = pathlib.Path(__file__).resolve().parent / "data" / "golden_variant11_20d.npz"
+
+def test_reference_model_matches_its_golden_outputs(monkeypatch):
+    """The reference run's model, transplanted, against its outputs saved by `scripts/make_golden_outputs.py`:
+    the encoder's `mean` and `logvar`, and the decoder's output at `z = mean`, on 16 fixed noise images.
+
+    The golden outputs are the port's own, computed in float64 and saved after the transplant reproduced the test
+    ELBO the run recorded (see the next test). This test catches a later change to the model or the loader,
+    without the dataset. It runs on the CPU, where float32 agrees with the golden float64 to about 1e-6 of
+    each output's scale (2026-12-15), whatever the device the suite otherwise uses.
+    """
+    import keras_weights
+
+    golden = np.load(GOLDEN)
+    weights = np.load(REFERENCE_RECORD / "final.weights.npz")
+
+    def outputs():
+        model = CVAE(latent_dim=20, variant=11)
+        keras_weights.load_keras_weights(model, weights)
+        model.eval()
+        with torch.no_grad():
+            mean, logvar = model.encoder(torch.as_tensor(golden["x"]))
+            P = model.decoder(mean)
+        return {"mean": mean, "logvar": logvar, "P": P}
+
+    def worst_error(out):  # relative to each output's scale
+        return max(float(np.max(np.abs(out[k].numpy() - golden[k])) / np.max(np.abs(golden[k]))) for k in out)
+
+    assert worst_error(outputs()) < 1e-4
+
+    # Negative control: Keras lays an image out HWC, and loading without reordering into CHW must miss.
+    monkeypatch.setattr(keras_weights, "hwc_to_chw", lambda shape: np.arange(math.prod(shape)))
+    assert worst_error(outputs()) > 1e-2, "a wrong element order passes too, so this test cannot see a layout error"
+
+@pytest.mark.dataset
 def test_transplanted_weights_reproduce_the_reference_elbo(monkeypatch):
     """The reference run's trained 20D model, with its Keras weights loaded into the port, against the best test
     ELBO the run recorded, 1525.10 (epoch 188).
@@ -209,7 +252,7 @@ def test_transplanted_weights_reproduce_the_reference_elbo(monkeypatch):
 
     weights = np.load(REFERENCE_RECORD / "final.weights.npz")
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    mnist = torchvision.datasets.MNIST(root=REFERENCE_RUN.parent / "data", train=False, download=True)
+    mnist = torchvision.datasets.MNIST(root=DATA, train=False, download=True)
     x = torch.as_tensor(preprocess_images(mnist.data.numpy())).to(device)
 
     def test_elbo():

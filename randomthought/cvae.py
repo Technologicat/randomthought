@@ -137,13 +137,18 @@ dropout_fraction = 0.1
 #         This adds a shorter path that promotes the use of different information (vs. going through the decoder ResNet blocks).
 #         Model variant 11 does exactly this.
 
+def _at_least_float32(x: torch.Tensor) -> torch.Tensor:
+    """Upcast a half-precision tensor to float32; leave float32 and float64 alone."""
+    return x.float() if x.dtype in (torch.float16, torch.bfloat16) else x
+
 class Encoder(nn.Module):
     """The encoder of a CVAE: images → `(μ, log σ²)` of the variational posterior qϕ(z|x).
 
     `cnn`: the convolutional part, ending in a feature map.
     `latent_dim`: the dimension of the latent space.
 
-    The feature map is flattened, and two `Dense` heads compute `μ` and `log σ²` from it, in float32.
+    The feature map is flattened, and two `Dense` heads compute `μ` and `log σ²` from it. Under mixed precision,
+    they come out in float32.
     """
     def __init__(self, cnn: nn.Module, *, latent_dim: int):
         super().__init__()
@@ -158,9 +163,9 @@ class Encoder(nn.Module):
         self.z_log_var = Dense(units=latent_dim)
 
     def forward(self, x: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
-        """`x`: tensor `(N, 1, 28, 28)` → `(mean, logvar)`, each `(N, latent_dim)`, float32."""
+        """`x`: tensor `(N, 1, 28, 28)` → `(mean, logvar)`, each `(N, latent_dim)`, at least float32."""
         h = torch.flatten(self.cnn(x), start_dim=1)
-        return self.z_mean(h).float(), self.z_log_var(h).float()
+        return _at_least_float32(self.z_mean(h)), _at_least_float32(self.z_log_var(h))
 
 class CodeSkip(LazyLayer):
     """A skip-connection from the code point `z` into a decoder layer, as in the skip-VAE (Dieng et al., 2019).
@@ -189,7 +194,7 @@ class Decoder(nn.Module):
                  a `Dense` layer, a `PReLU`, and a reshape.
     `layers`: the rest, in order. A `CodeSkip` is called as `skip(x, z)`; the others as `layer(x)`.
 
-    The output is float32.
+    Under mixed precision, the output comes out in float32.
     """
     def __init__(self, cnn_shape: typing.Sequence[int], layers: typing.Sequence[nn.Module]):
         super().__init__()
@@ -199,12 +204,12 @@ class Decoder(nn.Module):
         self.layers = nn.ModuleList(layers)
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
-        """`z`: tensor `(N, latent_dim)` → `P`, tensor `(N, 1, 28, 28)`, float32."""
+        """`z`: tensor `(N, latent_dim)` → `P`, tensor `(N, 1, 28, 28)`, at least float32."""
         x = self.act(self.dense(z)).reshape(-1, *self.cnn_shape)
         for layer in self.layers:
             x = layer(x, z) if isinstance(layer, CodeSkip) else layer(x)
-        # Float32 output, also under mixed precision: the observation model is evaluated in float32.
-        return x.float()
+        # At least float32, also under mixed precision: the observation model is evaluated in float32.
+        return _at_least_float32(x)
 
 def make_codec(variant: int, latent_dim: int) -> typing.Tuple[Encoder, Decoder]:
     """Set up compatible encoder and decoder neural networks for a CVAE for 2D bitmap image data.
@@ -1010,7 +1015,7 @@ def log_px_z(model, x, z):
     # For more details, see the VAE tutorial paper by Kingma and Welling (2019, algorithm 2).
     P = model.decoder(z)  # float32, also under autocast
     with torch.autocast(device_type=P.device.type, enabled=False):  # the density in float32, whatever the caller's precision
-        return _log_px_z(model.observation_model, x.float(), P)
+        return _log_px_z(model.observation_model, _at_least_float32(x), P)
 
 def _log_px_z(observation_model, x, P):
 

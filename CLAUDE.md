@@ -44,14 +44,17 @@ pytest
 ## Tests and their oracles
 
 - **The differentiator against calculus**: exact derivatives of test functions built with SymPy.
-- **The CVAE against its own trained weights**: `reference-run/` holds the trained 20D model and its per-epoch
-  ELBO history (contents and provenance in the brief, under *The reference run*). It is gitignored, kept beside
-  the code on each dev machine, so tests that need it are marked `reference` and skip where it is absent, as in
-  CI. A test that needs a CUDA GPU is marked `gpu` and skips without one.
+- **The CVAE against its own trained weights**: the reference run's trained 20D model, recorded in
+  `runs/2023-10-27-variant11-20d/`, loaded into the port (`tests/keras_weights.py`). Two tests:
+  - **Golden outputs**, in CI: the model's deterministic outputs on 16 noise images, against
+    `tests/data/golden_variant11_20d.npz`. Regenerate that with `scripts/make_golden_outputs.py` only after the
+    ELBO test passes, since the golden values are the port's own.
+  - **The test ELBO on MNIST**, local-only: against the 1525.10 the run recorded. It downloads MNIST into
+    `data/`, so it is marked `dataset`, which CI deselects with `-m "not dataset"` and a local run includes.
+- **Markers**: `dataset` as above; `gpu` for a test that needs a CUDA GPU, which skips without one.
 - **Runs worth keeping are recorded in `runs/`**, tracked: the trained weights without the optimizer's state,
-  the ELBO history, the configuration, and which code produced them. The reference run is
-  `runs/2023-10-27-variant11-20d/`, its weights converted from Keras by `scripts/keras_weights_to_npz.py`, which
-  needs h5py and so a Python other than 3.15 for now. The transplant test downloads MNIST into `data/`.
+  the ELBO history, the configuration, and which code produced them. The reference run's weights were converted
+  from Keras by `scripts/keras_weights_to_npz.py`, which needs h5py and so a Python other than 3.15 for now.
 
 ## Training runs
 
