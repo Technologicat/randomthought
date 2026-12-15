@@ -108,13 +108,6 @@ def test_float64_model_stays_float64():
     assert mean.dtype == logvar.dtype == model.decoder(mean).dtype == torch.float64
     assert elbo_loss(model, x).dtype == torch.float64
 
-def test_elbo_is_float32_under_autocast():
-    torch.manual_seed(0)
-    model = CVAE(latent_dim=2, variant=0)
-    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
-        loss = elbo_loss(model, torch.rand(4, 1, 28, 28))
-    assert loss.dtype == torch.float32
-
 # --------------------------------------------------------------------------------
 # Training, inference, saving
 
@@ -160,6 +153,9 @@ def test_train_step_checks_the_scaler():
 @pytest.mark.gpu
 @pytest.mark.parametrize("amp_dtype", [None, torch.float16, torch.bfloat16])
 def test_mixed_precision_training_on_gpu(amp_dtype):
+    """Training runs, and the ELBO comes out in float32, under each precision option."""
+    # On the GPU only, where the training runs in reduced precision. On a GitHub Windows runner, CPU autocast in
+    # bfloat16 died on an illegal instruction inside PyTorch's matmul (2026-12-15), and few CPUs have bfloat16.
     torch.manual_seed(0)
     model = CVAE(latent_dim=2, variant=11).cuda()
     x = torch.rand(32, 1, 28, 28, device="cuda")
