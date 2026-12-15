@@ -31,6 +31,10 @@ The code was written in 2023 on TensorFlow and Keras, and ported to [PyTorch](ht
 - [Install](#install)
     - [From source](#from-source)
     - [Development setup](#development-setup)
+- [Running the demos](#running-the-demos)
+    - [Training the CVAE](#training-the-cvae)
+    - [Looking at a trained model](#looking-at-a-trained-model)
+    - [The differentiator](#the-differentiator)
 - [GPU acceleration](#gpu-acceleration)
 - [License](#license)
 - [Etymology](#etymology)
@@ -575,6 +579,50 @@ With [PDM](https://pdm-project.org/):
 ```bash
 pdm config venv.in_project true
 pdm install -G :all      # creates .venv, installs the library editable, with every optional group and the dev tools
+```
+
+`pytest` runs the tests. Those marked `gpu` skip without a CUDA GPU, and those marked `dataset` download MNIST; CI deselects the latter with `-m "not dataset"`.
+
+
+## Running the demos
+
+From the top-level directory of the repository, with the `demo` group installed (`pip install ".[demo]"`, or the development setup above). MNIST is downloaded into `data/` on first use.
+
+### Training the CVAE
+
+```bash
+python -m demo.main                               # the settings in demo/config.py: variant 11, latent dimension 20
+python -m demo.main --variant 0 --latent-dim 2    # any of them from the command line; see --help
+```
+
+Each epoch, it prints the training and test ELBO, and writes into `demo/output/vae/`, which it clears at the start of a run:
+
+- `elbo.npz` and `elbo.png`: the ELBO history, with the learning rate.
+- `test_sample_NNNN.png` and `test_sample_worstl2_NNNN.png`: reconstructions of representative test images, and of the worst-reconstructed ones.
+- `latent_space_NNNN.png`: the latent space (2D), or a t-SNE map of it (more dimensions).
+- `model/NNNN.pt`: the model after that epoch.
+
+At the end, the best epoch's figures are copied to `*_final.png` and its model to `model/final.pt`, and an empty file named like `00_best_is_epoch_160_with_ELBO_1525.txt` says which epoch that was.
+
+The figures are also shown in windows during training; for a run without them, set `MPLBACKEND=Agg`. While the training runs, it serves a REPL, to which `python -m unpythonic.net.client localhost` connects, with the training module available as `main`. On a laptop RTX 4090, in bfloat16, variant 11 trains in about an hour, variant 0 in minutes. Mixed precision is the `amp_dtype` setting in [`demo/main.py`](demo/main.py).
+
+To train the [ablation ladder](#what-each-improvement-contributes), `python -m demo.ladder`. It trains each run not yet completed into `demo/output/ladder/<rung>-<latent_dim>/`, so a ladder that was stopped resumes from the first unfinished run.
+
+### Looking at a trained model
+
+```bash
+python -m demo.test_script          # the final model: its latent space with the training data overlaid (2D), or its manifold plot
+python -m demo.test_script 0150     # the model after epoch 150
+python -m demo.anim                 # animations of the training, from the per-epoch figures and models (2D latent space)
+```
+
+For more than two latent dimensions, `demo.test_script` maps all 10000 test images by five dimension reduction methods, which takes several minutes. In Python, `CVAE.load("demo/output/vae/model/final.pt")` loads a model; see the docstring of `randomthought.cvae.CVAE` for encoding and decoding.
+
+### The differentiator
+
+```bash
+python -m demo.difftest     # differentiates a test function with known derivatives; figures in demo/output/difftest/
+python -m demo.difftest2    # autodifferentiation through the differentiator, for a physics-based loss
 ```
 
 

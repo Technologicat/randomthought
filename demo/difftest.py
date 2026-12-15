@@ -8,7 +8,7 @@ This method produces approximations for both the jacobian and the hessian in one
 
 We also provide a version that approximates the function value, the jacobian, and the hessian, by solving local 6×6 equation systems.
 
-This is basically a technique demo; this can be GPU-accelerated with TF, so we can use it to evaluate the
+This is basically a technique demo; this is GPU-accelerated with PyTorch, so we can use it to evaluate the
 spatial derivatives in the PDE residual in a physically informed loss for up to 2nd order PDEs.
 
 A potential issue is that the VAE output might contain some noise, so to be safe, we need a method that can handle noisy input.
@@ -18,7 +18,9 @@ We need only the very basics here. A complete Cython implementation of WLSQM, an
 
 To run, issue the following command at the top-level directory of the project::
 
-    TF_GPU_ALLOCATOR=cuda_malloc_async python -m demo.vae.difftest
+    python -m demo.difftest
+
+The figures are saved in `demo/output/difftest/`.
 """
 
 import math
