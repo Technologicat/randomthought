@@ -4,10 +4,10 @@ Research code: a test bench for CVAE ideas from the literature (`cvae.py`, `resn
 MNIST by `demo/main.py`), and a GPU-accelerated WLSQM differentiator for images (`differentiate.py` and its
 helpers). The README's PDE accelerator is the motivation, not the contents.
 
-**The port from TensorFlow to PyTorch is in progress**: `briefs/pytorch-port-brief.md` holds the plan, the
-decisions and the order of work. Steps 1–5 are done: the code runs on PyTorch, the ported CVAE reproduces the
-reference run, and the ablation ladder is trained, its runs recorded in `runs/`. Step 6, the README revision, is
-next.
+**The port from TensorFlow to PyTorch is complete** (2026-12-16): the code runs on PyTorch, the ported CVAE
+reproduces the reference run, the ablation ladder is trained, its runs recorded in `runs/`, and the README is
+revised. `briefs/pytorch-port-brief.md` holds the plan and the decisions, and the stretch goals still open: a sweep
+of the intermediate model variants, and a timing run on AMD.
 
 **Re-exported names must be unique, and none may be the name of a submodule**: the package star-imports its
 modules, where a later name silently replaces an earlier one, and a function named like a submodule replaces the

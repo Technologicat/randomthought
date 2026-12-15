@@ -176,6 +176,8 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    It comes before the AMD timing run on the local AI server, if only one fits in a day (Juha, 2026-12-16).
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation. With that, the
    port is done: say so in the dotclaude repo's `CLAUDE.md` (Juha, 2026-12-15).
+   *Done 2026-12-16, and with it the port* (Juha, 2026-12-16). The variant sweep and the AMD timing run, above,
+   are stretch goals.
 
 ## The ablation ladder
 
