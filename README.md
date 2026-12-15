@@ -511,70 +511,33 @@ The important point is that WLSQM can spatially differentiate *arbitrary bitmap 
 
 ## Dependencies
 
-Python-based requirements in [`requirements.txt`](requirements.txt).
-
-Tested in a Linux environment (Linux Mint 21.1) with Python 3.10, CUDA 12.0, and NVIDIA drivers 525.125.06.
+Python 3.11 or later, and [PyTorch](https://pytorch.org/) 2.15 or later. The full list is in [`pyproject.toml`](pyproject.toml), with two optional groups: `viz` for the plotter's latent-space embeddings (scikit-learn, openTSNE, UMAP), and `demo` for what the scripts in [`demo/`](demo/) need beyond the library (torchvision for MNIST, imageio, SymPy).
 
 
-## Install & uninstall
+## Install
 
 ### From source
 
-Clone the repo from GitHub. Then, navigate to it in a terminal, and:
+Clone the repo from GitHub, then in its top-level directory:
 
 ```bash
-python -m setup install
+pip install .            # the library
+pip install ".[viz,demo]"  # with the optional groups
 ```
 
-possibly with `--user`, if your OS is a *nix, and you feel lucky enough to use the system Python. If not, activate your venv first; the `--user` flag is then not needed.
+### Development setup
 
-To install the dependencies, as usual:
+With [PDM](https://pdm-project.org/):
 
 ```bash
-pip install -r requirements.txt
+pdm config venv.in_project true
+pdm install -G :all      # creates .venv, installs the library editable, with every optional group and the dev tools
 ```
-
-To uninstall `randomthought`:
-
-```bash
-pip uninstall randomthought
-```
-
-but first, make sure you're not in a folder that has an `randomthought` subfolder - `pip` will think it got a folder name instead of a package name, and become confused.
 
 
 ## GPU acceleration
 
-GPU acceleration requires CUDA.
-
-### Setup
-
-For now, I have **not** yet made an install script to set up a venv.
-
-An easy (and recommended) way is to install the CUDA libraries with `pip` from NVIDIA's repository. However, each one will be installed in its own subfolder, so each library will need its own entry in `LD_LIBRARY_PATH`.
-
-Customize the paths in the included [`env.sh`](env.sh) to match your CUDA installation:
-
- - `PATH`, for the `ptxas` binary. If installed from `pip`, this is `.../site-packages/nvidia/cuda_nvcc/bin`.
- - `LD_LIBRARY_PATH`, for the CUDA libraries. If installed from `pip`, these are in `.../site-packages/nvidia/XXX/lib`, where `XXX` is the library name (e.g. `cublas`).
- - `XLA_FLAGS`, for the XLA GPU CUDA data dir. If installed from `pip`, this is `.../site-packages/nvidia/cuda_nvcc`.
-
-The example [`env.sh`](env.sh) is configured for CUDA libraries installed with `pip`. Instructions for enabling it can be found [on the NVIDIA site](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html), and the names of the required packages are documented in the comments of [`env.sh`](env.sh).
-
-**Historical**:
-
-- Some TensorFlow versions up to and including 2.11 were packaged incorrectly, and tried to load `libnvinfer.so.7`, which as of late 2023, has not existed for a long time now. The current version is `libnvinfer.so.8`. This was fixed in TensorFlow 2.12.
-- `tf-nightly` builds leading up to TensorFlow 2.12 had a bug that spammed a "CPU executor aborting" error message, even though the program was being run on the GPU. TensorFlow 2.13 works correctly.
-
-### Use
-
-Before running the programs in this repository,
-
-```bash
-source env.sh
-```
-
-Then run as normal.
+PyPI's PyTorch wheels for Linux bundle the CUDA libraries they need, so a working NVIDIA driver is the only other requirement. `python -c "import torch; print(torch.cuda.is_available())"` tells whether PyTorch sees the GPU.
 
 
 ## License
