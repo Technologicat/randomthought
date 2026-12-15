@@ -15,3 +15,4 @@ except PackageNotFoundError:  # running from a source tree without an installed 
 
 from .padding import *  # noqa: F401, F403
 from .xgesv import *  # noqa: F401, F403
+from .smoothing import *  # noqa: F401, F403

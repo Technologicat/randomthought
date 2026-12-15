@@ -16,12 +16,12 @@ import typing
 
 import numpy as np
 
-import tensorflow as tf
+import torch
 
 from .padding import pad_quadratic_2d, pad_quadratic_1d
 
 
-def friedrichs_mollifier(x: np.array, *, eps: float = 0.001) -> np.array:
+def friedrichs_mollifier(x: np.ndarray, *, eps: float = 0.001) -> np.ndarray:
     """The Friedrichs mollifier function.
 
     This is a non-analytic, symmetric bump centered on the origin, that smoothly
@@ -38,14 +38,15 @@ def friedrichs_mollifier(x: np.array, *, eps: float = 0.001) -> np.array:
     `x`: arraylike, rank-1.
     `eps`: For numerical stability: wherever `|x| ≥ 1 - ε`, we return zero.
     """
-    return np.where(np.abs(x) < 1 - eps, np.exp(-1 / (1 - x**2)), 0.)
+    with np.errstate(divide="ignore"):  # `np.where` evaluates both branches; the masked-out one may divide by zero
+        return np.where(np.abs(x) < 1 - eps, np.exp(-1 / (1 - x**2)), 0.)
 
 
 def smooth_2d(N: int,
-              f: typing.Union[np.array, tf.Tensor],
+              f: typing.Union[np.ndarray, torch.Tensor],
               *,
               padding: str,
-              preserve_range: bool = False) -> np.array:
+              preserve_range: bool = False) -> torch.Tensor:
     """Attempt to denoise function values data on a 2D meshgrid.
 
     The method is a discrete convolution with the Friedrichs mollifier.
@@ -77,6 +78,7 @@ def smooth_2d(N: int,
     """
     if padding.upper() not in ("VALID", "SAME"):
         raise ValueError(f"Invalid padding '{padding}'; valid choices: 'VALID', 'SAME'")
+    f = torch.as_tensor(f)
 
     offset_X, offset_Y = np.meshgrid(np.arange(-N, N + 1), np.arange(-N, N + 1))  # neighbor offsets (in grid units)
     offset_R = np.sqrt(offset_X**2 + offset_Y**2)  # euclidean
@@ -86,38 +88,20 @@ def smooth_2d(N: int,
     kernel = kernel / np.sum(kernel)  # normalize our discrete kernel so it sums to 1 (thus actually making it a discrete mollifier)
 
     # For best numerical results, remap data into [0, 1] before applying the smoother.
-    origmax = tf.math.reduce_max(f)
-    origmin = tf.math.reduce_min(f)
+    origmax = torch.max(f)
+    origmin = torch.min(f)
     f = (f - origmin) / (origmax - origmin)  # [min, max] -> [0, 1]
 
     if padding.upper() == "SAME":
         # We really need a quality padding, at least linear. Simpler paddings are useless here.
         f = pad_quadratic_2d(N, f)
 
-        # # paddings = tf.constant([[N, N], [N, N]])
-        # # f = tf.pad(f, paddings, "SYMMETRIC")
-
-        # # Let's try something even fancier. The results seem nonsense, though?
-        # for _ in range(N):
-        #     f = pad_quadratic_2d_one(f).numpy()
-        #     f[0, :] = friedrichs_smooth_1d(N, f[0, :], padding="SAME", preserve_range=preserve_range)
-        #     f[-1, :] = friedrichs_smooth_1d(N, f[-1, :], padding="SAME", preserve_range=preserve_range)
-        #     f[:, 0] = friedrichs_smooth_1d(N, f[:, 0], padding="SAME", preserve_range=preserve_range)
-        #     f[:, -1] = friedrichs_smooth_1d(N, f[:, -1], padding="SAME", preserve_range=preserve_range)
-
-    f = tf.expand_dims(f, axis=0)  # batch
-    f = tf.expand_dims(f, axis=-1)  # channels
-    kernel = tf.cast(kernel, f.dtype)
-    kernel = tf.expand_dims(kernel, axis=-1)  # input channels
-    kernel = tf.expand_dims(kernel, axis=-1)  # output channels
-
-    f = tf.nn.convolution(f, kernel, padding="VALID")
-    f = tf.squeeze(f, axis=-1)  # channels
-    f = tf.squeeze(f, axis=0)  # batch
+    kernel = torch.as_tensor(kernel, dtype=f.dtype, device=f.device)
+    f = torch.nn.functional.conv2d(f[None, None], kernel[None, None])[0, 0]  # [batch, channels, ny, nx]; "VALID"
 
     if preserve_range:
-        outmax = tf.math.reduce_max(f)
-        outmin = tf.math.reduce_min(f)
+        outmax = torch.max(f)
+        outmin = torch.min(f)
         f = (f - outmin) / (outmax - outmin)  # [ε1, 1 - ε2] -> [0, 1]
 
     # Undo the temporary scaling:
@@ -127,35 +111,30 @@ def smooth_2d(N: int,
 
 
 def smooth_1d(N: int,
-              f: typing.Union[np.array, tf.Tensor],
+              f: typing.Union[np.ndarray, torch.Tensor],
               *,
               padding: str,
-              preserve_range: bool = False) -> np.array:
+              preserve_range: bool = False) -> torch.Tensor:
     """Like `smooth_2d`, but for 1D `f`."""
+    f = torch.as_tensor(f)
+
     offset_X = np.arange(-N, N + 1)  # neighbor offsets (in grid units)
     kernel = friedrichs_mollifier(offset_X / N)
 
     # For best numerical results, remap data into [0, 1] before applying the smoother.
-    origmax = tf.math.reduce_max(f)
-    origmin = tf.math.reduce_min(f)
+    origmax = torch.max(f)
+    origmin = torch.min(f)
     f = (f - origmin) / (origmax - origmin)  # [min, max] -> [0, 1]
 
     if padding.upper() == "SAME":
         f = pad_quadratic_1d(N, f)
 
-    f = tf.expand_dims(f, axis=0)  # batch
-    f = tf.expand_dims(f, axis=-1)  # channels
-    kernel = tf.cast(kernel, f.dtype)
-    kernel = tf.expand_dims(kernel, axis=-1)  # input channels
-    kernel = tf.expand_dims(kernel, axis=-1)  # output channels
-
-    f = tf.nn.convolution(f, kernel, padding="VALID")
-    f = tf.squeeze(f, axis=-1)  # channels
-    f = tf.squeeze(f, axis=0)  # batch
+    kernel = torch.as_tensor(kernel, dtype=f.dtype, device=f.device)
+    f = torch.nn.functional.conv1d(f[None, None], kernel[None, None])[0, 0]  # [batch, channels, n]; "VALID"
 
     if preserve_range:
-        outmax = tf.math.reduce_max(f)
-        outmin = tf.math.reduce_min(f)
+        outmax = torch.max(f)
+        outmin = torch.min(f)
         f = (f - outmin) / (outmax - outmin)  # [ε1, 1 - ε2] -> [0, 1]
 
     # Undo the temporary scaling:
