@@ -6,7 +6,13 @@ helpers). The README's PDE accelerator is the motivation, not the contents.
 
 **The port from TensorFlow to PyTorch is in progress**: `briefs/pytorch-port-brief.md` holds the plan, the
 decisions and the order of work. A module that still imports TensorFlow is not yet ported, and
-`randomthought/__init__.py` re-exports only the ported ones.
+`randomthought/__init__.py` re-exports only the ported ones. Steps 1 and 2 (packaging, the differentiator) are
+done; the CVAE is next.
+
+**Re-exported names must be unique, and none may be the name of a submodule**: the package star-imports its
+modules, where a later name silently replaces an earlier one, and a function named like a submodule replaces the
+submodule as the package's attribute. `tests/test_package.py` checks this. `differentiate_legacy` is deliberately
+not re-exported.
 
 ## Setup
 

@@ -235,8 +235,11 @@ def main():
     # edges, where the clipped stencils break the translation invariance, and where the values are large. Hence the
     # signed log scale.
     #
-    # TODO: The gradient is dominated by the pixels near the edges. A loss built on WLSQM will probably need to mask
-    # or down-weight them; not explored yet.
+    # TODO: The gradient is dominated by the pixels near the edges, and those cannot simply be masked away: an
+    # operator for an initial-boundary value problem must also learn to honor the boundary conditions, which matter
+    # as much as the interior. In finite differences, the boundary values must be constructed to match the BCs,
+    # which for some problems (e.g. with traction BCs) is much harder than in FEM. How to build the BCs into a
+    # WLSQM-based loss is open.
     plt.figure(2)
     # plt.imshow(doutda[r:-r, r:-r], origin="lower")
     plt.imshow(np.copysign(np.log10(1.0 + np.abs(doutda)), doutda), origin="lower", cmap="RdBu_r")
