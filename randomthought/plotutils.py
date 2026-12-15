@@ -4,6 +4,7 @@ __all__ = ["pause",
            "link_3d_subplot_cameras"]
 
 import matplotlib as mpl
+from matplotlib.backends import backend_registry, BackendFilter
 import matplotlib.pyplot as plt
 
 
@@ -35,7 +36,7 @@ def pause(interval: float) -> None:
         https://stackoverflow.com/a/45734500
     """
     backend = plt.rcParams['backend']
-    if backend in mpl.rcsetup.interactive_bk:
+    if backend.lower() in backend_registry.list_builtin(BackendFilter.INTERACTIVE):
         figManager = mpl._pylab_helpers.Gcf.get_active()
         if figManager is not None:
             canvas = figManager.canvas
