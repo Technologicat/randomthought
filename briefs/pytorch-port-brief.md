@@ -165,6 +165,14 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    *Done 2026-12-15*: `python -m demo.ladder`, the runs recorded in `runs/2026-12-15-ladder/`, the results in a
    draft README subsection. *Done 2026-12-15* for step 4 too: the retrain gave a best test ELBO of 1524.8 against
    the reference's 1525.1, recorded in `runs/2026-12-15-variant11-20d/`.
+   **Next, by daylight: the variant sweep** (Juha, 2026-12-16). The ladder jumps from variant 0 to variant 11, and
+   each variant between them added something to the ELBO, which was not recorded. Train variants 1–10 at 2D, the
+   dimension the architecture was developed at and where its share (+75.5 over rung C) is large enough to divide,
+   with the continuous Bernoulli and the cyclical schedule, batch 512, bf16, so that only the variant changes.
+   About 4 hours: variants 1–6 are small, 7–10 near variant 11's size (full-2 took 48 minutes). `demo.main` has
+   tuned learning-rate bounds for variants 9 and 10–11 only; variants 1–8 get 1e-4 to 2e-3, tested on 7 and 8, so
+   the small variants may run off-tune, which the write-up must say. Expected answer, as Juha put it: "not much",
+   the big jumps being the observation model and the latent dimension, but how much is the question.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation. With that, the
    port is done: say so in the dotclaude repo's `CLAUDE.md` (Juha, 2026-12-15).
 
