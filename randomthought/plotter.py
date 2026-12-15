@@ -167,6 +167,7 @@ def plot_elbo(epochs, train_elbos, test_elbos, *,
     twin = _twin
 
     ax.cla()
+    twin.cla()  # the twin too, or each call adds another copy of the learning-rate curve
     plt.sca(ax)
     fig.tight_layout()  # <-- important to do this also here to prevent axes crawling
 

@@ -64,3 +64,14 @@ def test_pause_runs_on_a_noninteractive_backend():
     plt.figure()
     pause(0.001)  # a no-op on Agg
     plt.close("all")
+
+def test_plot_elbo_redraws_rather_than_accumulates():
+    """Each call replaces the curves; the learning-rate curve lives on a twin Axes that needs clearing too."""
+    from randomthought.plotter import plot_elbo
+    for epoch in range(1, 4):
+        epochs = np.arange(1, epoch + 1)
+        plot_elbo(epochs, 1000.0 + epochs, 990.0 + epochs, epoch=epoch,
+                  lr_epochs=np.linspace(0, epoch, 10 * epoch + 1), lrs=np.full(10 * epoch + 1, 1e-3), figno=7)
+    fig = plt.figure(7)
+    assert [len(ax.get_lines()) for ax in fig.axes] == [2, 1]
+    plt.close("all")
