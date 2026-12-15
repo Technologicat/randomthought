@@ -16,10 +16,10 @@ pdm use -f /usr/bin/python3.15
 pdm install -G :all          # the library editable, the `viz` and `demo` extras, and the dev tools
 ```
 
-**The lockfile targets Python 3.15 only** (`pdm lock -G :all --python=">=3.15"`; add `--update-reuse` after a
-dependency edit). A lock spanning the whole supported range, 3.11–3.15, has to pick versions that still support
-3.11, and numpy 2.4 and its SciPy have no 3.15 wheels, so the 3.15 venv would build them from source. Nothing
-else reads the lock: CI installs with pip and resolves fresh for each Python.
+**The lockfile describes the dev venv, so it targets that venv's Python, 3.15, alone** (`pdm lock -G :all
+--python=">=3.15"`; add `--update-reuse` after a dependency edit). Spanning the whole supported range, 3.11–3.15,
+it would have to pick versions that still support 3.11, and numpy 2.4 and its SciPy have no 3.15 wheels, so the
+venv would build them from source. CI installs with pip and resolves fresh for each Python.
 
 **PyPI's torch wheel for Linux bundles CUDA** (`+cu132` for torch 2.15), and runs on the 580 driver here. CI
 takes torch from PyTorch's CPU index instead, so a runner does not download several GB of CUDA libraries it
