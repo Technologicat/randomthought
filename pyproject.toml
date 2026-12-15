@@ -92,7 +92,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "reference: needs the reference run in `reference-run/`, which is not in the repo; skipped where it is absent",
+    "dataset: downloads a dataset (MNIST) into `data/`. Deselected in CI with `-m \"not dataset\"`; run locally by default.",
     "gpu: needs a CUDA GPU; skipped where there is none",
 ]
 

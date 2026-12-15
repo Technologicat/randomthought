@@ -61,4 +61,4 @@ jobs:
     - name: Lint advisories (non-blocking)
       run: ruff check . --select SIM103 || true
     - name: Run tests
-      run: pytest tests/ -v
+      run: pytest tests/ -v -m "not dataset"  # the `dataset` tests download MNIST; they run locally

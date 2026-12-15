@@ -44,7 +44,7 @@ jobs:
         pip install -e ".[viz,demo]" --group dev
     - name: Generate coverage report
       run: |
-        coverage run -m pytest tests/
+        coverage run -m pytest tests/ -m "not dataset"  # the `dataset` tests download MNIST; they run locally
         coverage xml
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
