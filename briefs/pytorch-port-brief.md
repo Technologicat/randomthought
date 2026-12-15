@@ -155,11 +155,9 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    *Step 3 done 2026-12-15*: `perfstats`, `plotter` and the demos are ported too, MNIST coming from torchvision
    (`demo/mnist.py`), and the training loop runs end to end. `amp_dtype` in `demo/main.py` waits for step 4's
    measurement.
-   **Open: what `perfstats.active_units` computes.** Its comment asks how to read Burda et al.'s
-   `Cov_x(E[u ~ q(u|x)] u)`, and the code computes the covariance of μ_u with the sum of the pixels. The reading
-   proposed in review (2026-12-15) is the variance of μ_u over the dataset, `Var_x(μ_u)`, which needs no pixel
-   reduction and is never negative, and which common implementations compute as `μ.var(dim=0) > 0.01`. Recalled,
-   not checked against the paper: check it there (the `paper-check` skill) before changing the statistic.
+   `perfstats.active_units` now computes Burda et al.'s statistic as their paper defines it, the variance over
+   the data of each latent dimension's posterior mean, with their threshold of 10⁻²; it had computed a covariance
+   with the pixel sum. All 20 dimensions of the reference model are active, each with a variance near 1.
 4. **Retrain the 20D model** and compare with the reference.
 5. **Train the ablation ladder**, below, and add its numbers to the README.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation.

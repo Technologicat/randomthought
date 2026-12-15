@@ -18,7 +18,7 @@ from .cvae import log_normal_pdf, log_px_z
 from .util import batched, eval_mode
 
 
-def active_units(model, x, *, batch_size=1024, eps=0.1):
+def active_units(model, x, *, batch_size=1024, eps=1e-2):
     """[performance statistic] Compute AU, the number of latent active units.
 
     `x`: array or tensor of shape (N, 1, 28, 28); grayscale pictures
@@ -32,102 +32,28 @@ def active_units(model, x, *, batch_size=1024, eps=0.1):
     AU measures how many of the available latent dimensions a trained VAE actually uses,
     so the maximum possible value is `latent_dim`. A higher value is better.
 
-    We define AU as::
+    Following Burda et al. (2016, section 5.2), a latent dimension `u` is active if::
 
-        AU := #{i = 1, ..., d: abs(covar(x,  E[z ~ qϕ(z|x)](zi))) > ϵ}
+        A_u := Cov_x( E[u ~ qϕ(u|x)](u) ) > ϵ
 
-    where d is the dimension of the latent space, ϵ is a suitable small number,
-    and #{} counts the number of elements of a set.
+    that is, if the posterior mean `μ_u` varies across the data by more than ϵ. The
+    default ϵ = 10⁻² is theirs. The log of `A_u` typically has a bimodal distribution,
+    so AU is not very sensitive to the value of ϵ, as long as it is between the peaks.
 
-    The log of the covariance typically has a bimodal distribution, so AU is not very
-    sensitive to the value of ϵ, as long as it is between the peaks.
-
-    See Burda et al. (2016):
+    See Burda et al. (2016), Importance weighted autoencoders:
        https://arxiv.org/abs/1509.00519
     """
-    # As a classical numericist totally not versed in any kind of statistics / #helpwanted:
+    # In `Cov_x`, `x` is the random variable the covariance is taken over, not an argument
+    # of it: `E[u ~ qϕ(u|x)](u)` is a scalar for each `x`, so its covariance over the data is
+    # its variance. That is what makes the statistic measure whether `u` "changes depending
+    # on the observations" (section 5.2), and why the paper can plot `log A_u` (appendix D).
     #
-    # Burda's original definition of the activation statistic AU is essentially
-    #
-    #   AU := #{u: Au > ϵ}
-    #
-    # where (and I quote literally)
-    #
-    #   Au := Cov_{x}( E(u ∼ qφ(u|x))[u] )
-    #
-    # Here u is a component of the code point vector z (in our notation, u → zi),
-    # and the x is boldface, denoting the whole input picture. The authors used ϵ = 0.01.
-    #
-    # No one else (except other papers citing this exact definition from Burda et al.)
-    # seems to use that subscript notation for covariance, not to mention using an initial
-    # capital "C"; I couldn't find a definitive definition *anywhere* pinning down the
-    # exact meaning of this variant of the notation.
-    #
-    # The text in section 5.2 of the paper implies it is indeed some kind of covariance,
-    # since the use case of this activation statistic is to measure whether each u (i.e. zi)
-    # affects the output of the generative model (decoder) or not.
-    #
-    # Two more details are missing from the paper:
-    #
-    #   - The input picture x, interpreted as a data vector, has  n_pixels = ny * nx * c
-    #     components. The latent code z has latent_dim components. Therefore,
-    #     the sample covariance between observations x and z is a matrix of size
-    #     [n_pixels, latent_dim]. But the paper hints that the maximum possible value
-    #     of AU is latent_dim; which implies we should reduce over the pixels, leaving
-    #     only latent_dim components for the covariance (aggregate effect of each zi on
-    #     the picture x). Should we sum over the pixels? Take the mean over the pixels?
-    #     Something else? (We have chosen to sum.)
-    #
-    #   - Generally, covariance may also be negative, the sign giving the sense of
-    #     the detected linear relationship. Yet in Appendix C, the authors speak of
-    #     plotting its (real-valued) log, which for a negative input is clearly NaN.
-    #     I think the definition must be missing an abs(), unless this is implied by
-    #     the notation "Cov_{x}(...)" instead of the standard "cov(x, ...)".
-    #     (We have chosen to take abs() before comparing to ϵ.)
-    #
-    # If I understand this right,  E[z ~ qϕ(z|x)](z) = μ  from the encoder.
-    # We give the encoder the variational parameters ϕ (trained NN coefficients)
-    # and an input picture x, and it gives us a multivariate gaussian with diagonal
-    # covariance, parameterized by the vectors (μ, log σ), and conditioned on the
-    # input x. For the given input x, the expectation of this gaussian is μ.
-    #
-    # To compute the covariance, we must then encode the whole dataset (that we wish
-    # to use to estimate AU), and find the sample mean of this expectation, μbar.
-    #
-    # Covariance between two continuous random variables x and y is defined as
-    #
-    #   covar(x, y) := ∫ (x - xbar) (y - ybar) dp
-    #                = ∫ (x - xbar) (y - ybar) p(x, y) dx dy
-    #
-    # But we're working with a dataset, so more directly relevant for us is the
-    # sample covariance:
-    #
-    #   covar(x, y) := (1 / (N - 1)) ∑k (xk - xbar) (yk - ybar)
-    #
-    # where k indexes the observations. Note we essentially want to correlate the
-    # behavior of the random variables X and Y across observations, so we need equally many
-    # observations xk and yk. (Which we indeed have, since encoding one x produces one μ.)
-    #
-    # The -1 is Bessel's correction, accounting for the fact that the population mean
-    # is unknown, so we use the sample mean, which is not independent of the samples.
-    x = torch.as_tensor(x)
+    # The expectation `E[u ~ qϕ(u|x)](u)` is the mean `μ_u` the encoder outputs for `x`. We estimate
+    # the variance over the dataset by the sample variance, with Bessel's correction, as the
+    # population mean is unknown and the sample mean is used in its place.
     μ, ignored_logσ = model.encode(x, batch_size=batch_size)
-    xbar = torch.mean(x, dim=0).to(model.device)  # pixelwise mean (over dataset)
-    μbar = torch.mean(μ, dim=0)  # latent-dimension-wise mean (over dataset)
-
-    # Like the scatter matrix in statistics, but summed over pixels and channels of `x`.
-    # https://en.wikipedia.org/wiki/Scatter_matrix
-    @batched(batch_size)  # won't fit in VRAM on the full training dataset
-    def scatter(x, μ):  # ([N, c, ny, nx], [N, latent_dim]) -> [N, latent_dim]
-        xdiff = torch.sum((x.to(model.device) - xbar), dim=[1, 2, 3])  # TODO: is this the right kind of reduction here?
-        outs = []
-        for d in range(model.latent_dim):  # covar(x, z_d)
-            outs.append(xdiff * (μ[:, d] - μbar[d]))  # -> [batch_size]
-        return torch.stack(outs, dim=-1)  # -> [batch_size, latent_dim]
-    # TODO: could be useful to compute just `sample_covar`, without reducing to AU. Export a function for that, too.
-    N = x.shape[0]
-    sample_covar = (1. / (float(N) - 1.)) * torch.sum(scatter(x, μ), dim=0)
-    return int(torch.sum(torch.abs(sample_covar) > eps))
+    A = torch.var(μ, dim=0)  # [latent_dim]
+    return int(torch.sum(A > eps))
 
 
 def negative_log_likelihood(model, x, *, batch_size=1024, n_mc_samples=10):

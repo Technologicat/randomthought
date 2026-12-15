@@ -14,6 +14,18 @@ def model_and_data(seed=0, n=200, latent_dim=4):
     x = torch.rand(n, 1, 28, 28)
     return model, x
 
+def test_active_units_counts_the_dimensions_whose_posterior_mean_varies():
+    """Burda et al. (2016): `A_u = Cov_x(E[u ~ q(u|x)] u)`, the variance over the data of the posterior mean."""
+    model, x = model_and_data(latent_dim=8)
+    model.eval()
+    with torch.no_grad():
+        A = torch.var(model.encoder(x)[0], dim=0)
+    thresholds = torch.sort(A).values
+    eps = float((thresholds[2] + thresholds[3]) / 2)  # five of the eight dimensions lie above this
+    assert active_units(model, x, batch_size=64, eps=eps) == 5
+    eps = float((thresholds[5] + thresholds[6]) / 2)
+    assert active_units(model, x, batch_size=64, eps=eps) == 2
+
 def test_active_units_is_zero_for_an_encoder_that_ignores_its_input():
     model, x = model_and_data()
     assert active_units(model, x, batch_size=64, eps=1e-6) > 0, "the untrained encoder already ignores its input, so this fixture cannot tell"
