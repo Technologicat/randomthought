@@ -194,6 +194,34 @@ Increasing the dimension of the latent space (not shown here) improves the captu
   </tr>
 </table>
 
+#### What each improvement contributes
+
+These ELBO values come from model variant 11, the last of a series of improvements over the classical VAE. To see what each contributed, we trained an *ablation ladder*: starting from the classical VAE, each rung changes one thing, so the difference between two rungs is that one thing's share.
+
+| rung | network | observation model | learning rate |
+|---|---|---|---|
+| A | variant 0, the classical two-layer convolutional encoder and decoder | discrete Bernoulli | constant 1e-4 |
+| B | variant 0 | continuous Bernoulli | constant 1e-4 |
+| C | variant 0 | continuous Bernoulli | cyclical, 1e-4 to 2e-3 |
+| full | variant 11: ResNet blocks, instance normalization, channel dropout, skip-VAE links | continuous Bernoulli | cyclical, 2e-4 to 1e-2 (2D) or 2e-2 (20D) |
+
+Best test ELBO over 200 epochs, and the shares:
+
+| | A | B | C | full |
+|---|---|---|---|---|
+| **2D** | −152.5 | 1271.4 | 1284.6 | 1360.1 |
+| **20D** | −81.6 | 1499.4 | 1505.4 | 1524.8 |
+
+| share | 2D | 20D |
+|---|---|---|
+| B − A: the observation model | +1423.9 | +1581.0 |
+| C − B: the cyclical learning rate | +13.2 | +6.0 |
+| full − C: the architecture, with the schedule tuned for it | +75.5 | +19.5 |
+
+Nearly all of the difference is the observation model. On top of it, the cyclical learning rate and the architecture add 88.7 nats at 2D and 25.5 at 20D; the architecture's share is the larger of the two, and larger at 2D than at 20D.
+
+Two caveats. First, *B − A is not a gain on a common scale*: rung A trains and is tested on images binarized to {0, 1}, under a discrete likelihood, while rung B uses the grayscale images, under a continuous density. The figure is what the continuous Bernoulli buys on this data, as against the classical setup. Second, *each rung is a single run*, so differences of a few nats are within run-to-run variation. The trained models, their ELBO histories and how they were run are recorded in [`runs/2026-12-15-ladder/`](runs/2026-12-15-ladder/).
+
 Using classical dimension reduction techniques, we can visualize the test dataset (in MNIST digits, 10000 examples) in the latent space, by nonlinearly projecting the data manifold into 2D. See the plot below.
 
 <p align="center">
@@ -221,7 +249,7 @@ One approach is to visualize AI-generated examples. One could sample code points
 
 However, Lin et al. (2019) observe that the actual *pθ*(**z**), as obtained by an ancestral sampling of *pθ*(**x**|**z**) over the training data examples **x** (see Takahashi et al, 2019), is too concentrated on the code points of the training examples to be of much use for drawing samples from the generative model that look distinct from the training examples. Lin et al. suggest first smoothing the distribution by establishing a small gaussian mixture approximation of *pθ*(**z**) via expectation maximization (EM), or alternatively, bayesian inference methods, and then sampling from that. We have not implemented this yet.
 
-To evaluate the statistical performance of the CVAE, we provide some functions in [`randomthought.perfstats`](randomthought/perfstats.py). Currently, we can measure *active units* (AU), i.e. the number of latent dimensions actually in use, as estimated from the covariance between **x** and **z** (Burda et al., 2015); the mean *negative log-likelihood* (NLL) of the data under the trained model (a close relative of the ELBO; see e.g. Sinha and Dieng, 2022); the *Kullback-Leibler divergence* (KL) of the variational posterior from the latent prior (i.e. the KL regularization term of the ELBO), and the *mutual information* (MI) between **x** and **z**, as induced by the variational joint (definitions vary slightly; see e.g. Sinha and Dieng, 2022, or Dieng et al., 2019). This part of the library is not complete yet.
+To evaluate the statistical performance of the CVAE, we provide some functions in [`randomthought.perfstats`](randomthought/perfstats.py). Currently, we can measure *active units* (AU), i.e. the number of latent dimensions actually in use, as estimated from the variance over the data of each latent dimension's posterior mean (Burda et al., 2015); the mean *negative log-likelihood* (NLL) of the data under the trained model (a close relative of the ELBO; see e.g. Sinha and Dieng, 2022); the *Kullback-Leibler divergence* (KL) of the variational posterior from the latent prior (i.e. the KL regularization term of the ELBO), and the *mutual information* (MI) between **x** and **z**, as induced by the variational joint (definitions vary slightly; see e.g. Sinha and Dieng, 2022, or Dieng et al., 2019). This part of the library is not complete yet.
 
 For the CVAE with a 20D latent space (final ELBO 1525), the measurement results, using all 10000 examples in the *test dataset*, are:
 
