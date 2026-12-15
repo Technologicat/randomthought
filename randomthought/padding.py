@@ -3,9 +3,10 @@
 Not very useful in practice, because polynomial extrapolation creates new extrema, so enlarging an area
 by these methods can trigger a numerical instability e.g. in differentiation of the resulting field.
 
-This is however a missing battery, since TF doesn't provide these operations by default, and sometimes
-padding by polynomial extrapolation may be more useful for a full-sized convolution than the standard
-options of global constant padding or mirroring at the edge.
+This is however a missing battery: `torch.nn.functional.pad` pads with a constant, or by reflecting,
+replicating or wrapping around, but not by polynomial extrapolation, and sometimes that may be more useful
+for a full-sized convolution than the standard options. (Constant extrapolation, below, is the same as
+replicating the edge.)
 """
 
 __all__ = ["pad_constant_2d", "pad_constant_2d_one",
@@ -15,19 +16,19 @@ __all__ = ["pad_constant_2d", "pad_constant_2d_one",
            "pad_linear_1d", "pad_linear_1d_one",
            "pad_quadratic_1d", "pad_quadratic_1d_one"]
 
-import tensorflow as tf
+import torch
 
 
-@tf.function
-def _assemble_padded_2d(*, interior: tf.Tensor,
-                        top: tf.Tensor, bottom: tf.Tensor, left: tf.Tensor, right: tf.Tensor,
-                        top_left: float, top_right: float, bottom_left: float, bottom_right: float) -> tf.Tensor:
+def _assemble_padded_2d(*, interior: torch.Tensor,
+                        top: torch.Tensor, bottom: torch.Tensor, left: torch.Tensor, right: torch.Tensor,
+                        top_left: torch.Tensor, top_right: torch.Tensor,
+                        bottom_left: torch.Tensor, bottom_right: torch.Tensor) -> torch.Tensor:
     """Assemble a padded rank-2 tensor from parts.
 
     `interior`: rank-2 tensor, [nrows, ncols]; original tensor to which the padding is to be added
     `top`, `bottom`: rank-1 tensors, [ncols] each; padding edge values
     `left`, `right`: rank-1 tensors, [nrows] each; padding edge values
-    `top_left`, `top_right`, `bottom_left`, `bottom_right`: scalars; padding corner values
+    `top_left`, `top_right`, `bottom_left`, `bottom_right`: rank-0 tensors; padding corner values
 
     Return value is a rank-2 tensor, populated as follows::
 
@@ -38,40 +39,26 @@ def _assemble_padded_2d(*, interior: tf.Tensor,
         BL B B B B BR
     """
     # 1) Assemble padded top and bottom edges, with corners.
-    ult = tf.expand_dims(top_left, axis=0)  # [] -> [1]
-    urt = tf.expand_dims(top_right, axis=0)
-    fulltop = tf.concat([ult, top, urt], axis=0)  # e.g. [256] -> [258]
-    fulltop = tf.expand_dims(fulltop, axis=0)  # [258] -> [1, 258]
-    llt = tf.expand_dims(bottom_left, axis=0)
-    lrt = tf.expand_dims(bottom_right, axis=0)
-    fullbottom = tf.concat([llt, bottom, lrt], axis=0)
-    fullbottom = tf.expand_dims(fullbottom, axis=0)
+    fulltop = torch.cat([top_left.unsqueeze(0), top, top_right.unsqueeze(0)]).unsqueeze(0)  # e.g. [256] -> [1, 258]
+    fullbottom = torch.cat([bottom_left.unsqueeze(0), bottom, bottom_right.unsqueeze(0)]).unsqueeze(0)
 
     # 2) Assemble middle part, padding left and right.
-    left = tf.expand_dims(left, axis=-1)  # [256] -> [256, 1]
-    right = tf.expand_dims(right, axis=-1)
-    widened = tf.concat([left, interior, right], axis=1)  # [256, 256] -> [256, 258]
+    widened = torch.cat([left.unsqueeze(-1), interior, right.unsqueeze(-1)], dim=1)  # [256, 256] -> [256, 258]
 
     # 3) Assemble the final tensor.
-    padded = tf.concat([fulltop, widened, fullbottom], axis=0)  # -> [258, 258]
-    return padded
+    return torch.cat([fulltop, widened, fullbottom], dim=0)  # -> [258, 258]
 
-@tf.function
-def _assemble_padded_1d(*, interior: tf.Tensor, left: float, right: float) -> tf.Tensor:
+def _assemble_padded_1d(*, interior: torch.Tensor, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
     """Like `_assemble_padded_2d`, but for 1D tensor.
 
     The return value is populated as follows::
 
         L i i i R
     """
-    left = tf.expand_dims(left, axis=0)  # [] -> [1]
-    right = tf.expand_dims(right, axis=0)
-    padded = tf.concat([left, interior, right], axis=0)  # e.g. [256] -> [258]
-    return padded
+    return torch.cat([left.unsqueeze(0), interior, right.unsqueeze(0)])  # e.g. [256] -> [258]
 
 
-@tf.function(reduce_retracing=True)
-def pad_constant_2d_one(f: tf.Tensor) -> tf.Tensor:
+def pad_constant_2d_one(f: torch.Tensor) -> torch.Tensor:
     """Pad 2D tensor by one grid unit, by copying the nearest value from the edges.
 
     `f`: data in meshgrid format.
@@ -94,15 +81,11 @@ def pad_constant_2d_one(f: tf.Tensor) -> tf.Tensor:
     return _assemble_padded_2d(interior=f, top=top, bottom=bottom, left=left, right=right,
                                top_left=tl, top_right=tr, bottom_left=bl, bottom_right=br)
 
-@tf.function(reduce_retracing=True)
-def pad_constant_1d_one(f: tf.Tensor) -> tf.Tensor:
+def pad_constant_1d_one(f: torch.Tensor) -> torch.Tensor:
     """Pad 1D tensor by one grid unit, by copying the nearest value from the edges."""
-    left = f[0]
-    right = f[-1]
-    return _assemble_padded_1d(interior=f, left=left, right=right)
+    return _assemble_padded_1d(interior=f, left=f[0], right=f[-1])
 
-@tf.function(reduce_retracing=True)
-def pad_linear_2d_one(f: tf.Tensor) -> tf.Tensor:
+def pad_linear_2d_one(f: torch.Tensor) -> torch.Tensor:
     """Pad 2D tensor by one grid unit, by linear extrapolation.
 
     `f`: data in meshgrid format.
@@ -137,15 +120,13 @@ def pad_linear_2d_one(f: tf.Tensor) -> tf.Tensor:
     return _assemble_padded_2d(interior=f, top=top, bottom=bottom, left=left, right=right,
                                top_left=tl, top_right=tr, bottom_left=bl, bottom_right=br)
 
-@tf.function(reduce_retracing=True)
-def pad_linear_1d_one(f: tf.Tensor) -> tf.Tensor:
-    """Pad 2D tensor by one grid unit, by linear extrapolation."""
+def pad_linear_1d_one(f: torch.Tensor) -> torch.Tensor:
+    """Pad 1D tensor by one grid unit, by linear extrapolation."""
     left = 2 * f[0] - f[1]
     right = 2 * f[-1] - f[-2]
     return _assemble_padded_1d(interior=f, left=left, right=right)
 
-@tf.function(reduce_retracing=True)
-def pad_quadratic_2d_one(f: tf.Tensor) -> tf.Tensor:
+def pad_quadratic_2d_one(f: torch.Tensor) -> torch.Tensor:
     """Pad 2D tensor by one grid unit, by quadratic extrapolation.
 
     `f`: data in meshgrid format.
@@ -186,34 +167,29 @@ def pad_quadratic_2d_one(f: tf.Tensor) -> tf.Tensor:
     return _assemble_padded_2d(interior=f, top=top, bottom=bottom, left=left, right=right,
                                top_left=tl, top_right=tr, bottom_left=bl, bottom_right=br)
 
-@tf.function(reduce_retracing=True)
-def pad_quadratic_1d_one(f: tf.Tensor) -> tf.Tensor:
-    """Pad 2D tensor by one grid unit, by quadratic extrapolation."""
+def pad_quadratic_1d_one(f: torch.Tensor) -> torch.Tensor:
+    """Pad 1D tensor by one grid unit, by quadratic extrapolation."""
     left = 3 * f[0] - 3 * f[1] + f[2]
     right = 3 * f[-1] - 3 * f[-2] + f[-3]
     return _assemble_padded_1d(interior=f, left=left, right=right)
 
-@tf.function
-def pad_constant_2d(n: int, f: tf.Tensor) -> tf.Tensor:
+def pad_constant_2d(n: int, f: torch.Tensor) -> torch.Tensor:
     """Pad 2D tensor by `n` grid units, by copying the nearest value from the edges.
 
     `n`: how many grid units to pad by.
     `f`: data in meshgrid format.
     """
     for _ in range(n):
-        # This triggers retracing at each enlargement if we don't use `reduce_retracing=True`.
         f = pad_constant_2d_one(f)
     return f
 
-@tf.function
-def pad_constant_1d(n: int, f: tf.Tensor) -> tf.Tensor:
+def pad_constant_1d(n: int, f: torch.Tensor) -> torch.Tensor:
     """Pad 1D tensor by `n` grid units, by copying the nearest value from the edges."""
     for _ in range(n):
         f = pad_constant_1d_one(f)
     return f
 
-@tf.function
-def pad_linear_2d(n: int, f: tf.Tensor) -> tf.Tensor:
+def pad_linear_2d(n: int, f: torch.Tensor) -> torch.Tensor:
     """Pad 2D tensor by `n` grid units, by linear extrapolation.
 
     `n`: how many grid units to pad by.
@@ -223,15 +199,13 @@ def pad_linear_2d(n: int, f: tf.Tensor) -> tf.Tensor:
         f = pad_linear_2d_one(f)
     return f
 
-@tf.function
-def pad_linear_1d(n: int, f: tf.Tensor) -> tf.Tensor:
+def pad_linear_1d(n: int, f: torch.Tensor) -> torch.Tensor:
     """Pad 1D tensor by `n` grid units, by linear extrapolation."""
     for _ in range(n):
         f = pad_linear_1d_one(f)
     return f
 
-@tf.function
-def pad_quadratic_2d(n: int, f: tf.Tensor) -> tf.Tensor:
+def pad_quadratic_2d(n: int, f: torch.Tensor) -> torch.Tensor:
     """Pad 2D tensor by `n` grid units, by quadratic extrapolation.
 
     `n`: how many grid units to pad by.
@@ -241,8 +215,7 @@ def pad_quadratic_2d(n: int, f: tf.Tensor) -> tf.Tensor:
         f = pad_quadratic_2d_one(f)
     return f
 
-@tf.function
-def pad_quadratic_1d(n: int, f: tf.Tensor) -> tf.Tensor:
+def pad_quadratic_1d(n: int, f: torch.Tensor) -> torch.Tensor:
     """Pad 1D tensor by `n` grid units, by quadratic extrapolation."""
     for _ in range(n):
         f = pad_quadratic_1d_one(f)
