@@ -42,6 +42,16 @@ def friedrichs_mollifier(x: np.ndarray, *, eps: float = 0.001) -> np.ndarray:
         return np.where(np.abs(x) < 1 - eps, np.exp(-1 / (1 - x**2)), 0.)
 
 
+def _span(lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
+    """`hi - lo`, or 1 where that is zero, for rescaling data into [0, 1] and back.
+
+    Data with no span is constant, and maps to zeros, which smooth to zeros; scaling back by 1 then returns the
+    constant, where dividing by the zero span would have returned NaN.
+    """
+    span = hi - lo
+    return torch.where(span > 0, span, torch.ones_like(span))
+
+
 def smooth_2d(N: int,
               f: typing.Union[np.ndarray, torch.Tensor],
               *,
@@ -90,7 +100,7 @@ def smooth_2d(N: int,
     # For best numerical results, remap data into [0, 1] before applying the smoother.
     origmax = torch.max(f)
     origmin = torch.min(f)
-    f = (f - origmin) / (origmax - origmin)  # [min, max] -> [0, 1]
+    f = (f - origmin) / _span(origmin, origmax)  # [min, max] -> [0, 1]
 
     if padding.upper() == "SAME":
         # We really need a quality padding, at least linear. Simpler paddings are useless here.
@@ -102,10 +112,10 @@ def smooth_2d(N: int,
     if preserve_range:
         outmax = torch.max(f)
         outmin = torch.min(f)
-        f = (f - outmin) / (outmax - outmin)  # [ε1, 1 - ε2] -> [0, 1]
+        f = (f - outmin) / _span(outmin, outmax)  # [ε1, 1 - ε2] -> [0, 1]
 
     # Undo the temporary scaling:
-    f = origmin + (origmax - origmin) * f  # [0, 1] -> [min, max]
+    f = origmin + _span(origmin, origmax) * f  # [0, 1] -> [min, max]
 
     return f
 
@@ -116,15 +126,18 @@ def smooth_1d(N: int,
               padding: str,
               preserve_range: bool = False) -> torch.Tensor:
     """Like `smooth_2d`, but for 1D `f`."""
+    if padding.upper() not in ("VALID", "SAME"):
+        raise ValueError(f"Invalid padding '{padding}'; valid choices: 'VALID', 'SAME'")
     f = torch.as_tensor(f)
 
     offset_X = np.arange(-N, N + 1)  # neighbor offsets (in grid units)
     kernel = friedrichs_mollifier(offset_X / N)
+    kernel = kernel / np.sum(kernel)  # normalize our discrete kernel so it sums to 1 (thus actually making it a discrete mollifier)
 
     # For best numerical results, remap data into [0, 1] before applying the smoother.
     origmax = torch.max(f)
     origmin = torch.min(f)
-    f = (f - origmin) / (origmax - origmin)  # [min, max] -> [0, 1]
+    f = (f - origmin) / _span(origmin, origmax)  # [min, max] -> [0, 1]
 
     if padding.upper() == "SAME":
         f = pad_quadratic_1d(N, f)
@@ -135,9 +148,9 @@ def smooth_1d(N: int,
     if preserve_range:
         outmax = torch.max(f)
         outmin = torch.min(f)
-        f = (f - outmin) / (outmax - outmin)  # [ε1, 1 - ε2] -> [0, 1]
+        f = (f - outmin) / _span(outmin, outmax)  # [ε1, 1 - ε2] -> [0, 1]
 
     # Undo the temporary scaling:
-    f = origmin + (origmax - origmin) * f  # [0, 1] -> [min, max]
+    f = origmin + _span(origmin, origmax) * f  # [0, 1] -> [min, max]
 
     return f
