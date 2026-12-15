@@ -7,8 +7,8 @@ helpers). The README's PDE accelerator is the motivation, not the contents.
 **The port from TensorFlow to PyTorch is in progress**: `briefs/pytorch-port-brief.md` holds the plan, the
 decisions and the order of work. A module that still imports TensorFlow is not yet ported, and
 `randomthought/__init__.py` re-exports only the ported ones. Steps 1 and 2 (packaging, the differentiator) are
-done. In step 3, the model is ported (`layers`, `resnet`, `cvae`, `clr`); the weight-transplant test is next, then
-`plotter`, `perfstats` and the training demo.
+done. In step 3, the model is ported (`layers`, `resnet`, `cvae`, `clr`) and reproduces the reference run's test
+ELBO; `plotter`, `perfstats` and the training demo are next.
 
 **Re-exported names must be unique, and none may be the name of a submodule**: the package star-imports its
 modules, where a later name silently replaces an earlier one, and a function named like a submodule replaces the
@@ -48,6 +48,10 @@ pytest
   ELBO history (contents and provenance in the brief, under *The reference run*). It is gitignored, kept beside
   the code on each dev machine, so tests that need it are marked `reference` and skip where it is absent, as in
   CI. A test that needs a CUDA GPU is marked `gpu` and skips without one.
+- **The weight transplant reads `reference-run/final.weights.npz`**, converted from `final.keras` once per
+  machine, because h5py has no Python 3.15 wheels yet. Run the converter with any Python that has h5py, such as a
+  throwaway 3.14 venv: `python scripts/keras_weights_to_npz.py reference-run/final.keras
+  reference-run/final.weights.npz`. The test skips while the file is absent; it downloads MNIST into `data/`.
 
 ## Training runs
 

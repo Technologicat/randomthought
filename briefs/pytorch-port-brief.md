@@ -148,8 +148,11 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    the two differ mostly in API and docstrings.
    *Checked 2026-12-15: they differ in API and docstrings only.* The model is ported: `layers.py` holds the
    Keras-semantics layers the variants are written in, and `resnet`, `cvae` and `clr` port onto it. `clr`
-   reproduces the reference run's recorded learning rates. Next: the weight transplant, which reads the HDF5
-   weights with `pyfive`, h5py having no 3.15 wheels; then `plotter`, `perfstats` and `demo/main.py`.
+   reproduces the reference run's recorded learning rates. *The weight transplant is done*: loaded into the port,
+   the reference weights give a test ELBO of 1525.00 ± 0.08 over ten evaluations, against the recorded 1525.10.
+   The weights are read from an `.npz` converted once by `scripts/keras_weights_to_npz.py` (h5py has no 3.15
+   wheels, and pyfive now depends on numcodecs, which has none either), so the project needs no HDF5.
+   Next: `plotter`, `perfstats` and `demo/main.py`.
 4. **Retrain the 20D model** and compare with the reference.
 5. **Train the ablation ladder**, below, and add its numbers to the README.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation.
