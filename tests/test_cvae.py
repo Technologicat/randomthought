@@ -181,6 +181,20 @@ def test_save_and_load(tmp_path):
     z = torch.randn(4, 3)
     assert torch.equal(model.sample(z), loaded.sample(z))
 
+def test_batched_encode_and_predict():
+    """Like Keras's `predict`: batched, in inference mode, and leaving the model's mode as it was."""
+    torch.manual_seed(0)
+    model = CVAE(latent_dim=3, variant=11)
+    x = np.random.default_rng(0).random((10, 1, 28, 28), dtype=np.float32)  # an array, as a dataset often is
+    model.train()
+    mean, logvar = model.encode(x, batch_size=3)
+    assert model.training
+    model.eval()
+    expected_mean, expected_logvar = model.encoder(torch.as_tensor(x))
+    # float32 round-off differs between batch sizes, so not to the last bit
+    assert torch.allclose(mean, expected_mean, atol=1e-4) and torch.allclose(logvar, expected_logvar, atol=1e-4)
+    assert model.predict(x, batch_size=4).shape == (10, 1, 28, 28)
+
 def test_sample_from_the_prior():
     model = CVAE(latent_dim=2, variant=0)
     xhat = model.sample()

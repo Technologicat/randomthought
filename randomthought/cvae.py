@@ -21,6 +21,7 @@ from .resnet import (IdentityBlock2D, IdentityBlockTranspose2D,
                      ProjectionBlock2D, ProjectionBlockTranspose2D,
                      ConvolutionBlock2D, ConvolutionBlockTranspose2D,
                      GNDropoutRegularization)
+from .util import eval_mode
 
 # --------------------------------------------------------------------------------
 # NN architecture
@@ -847,6 +848,40 @@ class CVAE(nn.Module):
             return elbo_loss(self, x)
 
     # --------------------------------------------------------------------------------
+    # Batched inference
+
+    @property
+    def device(self) -> torch.device:
+        """The device the model's parameters are on."""
+        return next(self.parameters()).device
+
+    @torch.no_grad()
+    def _batched_inference(self, f: typing.Callable, x, batch_size: int):
+        with eval_mode(self):
+            outs = [f(batch.to(self.device)) for batch in torch.split(torch.as_tensor(x), batch_size)]
+        if isinstance(outs[0], tuple):
+            return tuple(torch.cat(parts) for parts in zip(*outs))
+        return torch.cat(outs)
+
+    def encode(self, x, *, batch_size: int = 1024) -> typing.Tuple[torch.Tensor, torch.Tensor]:
+        """Encode a dataset into `(mean, logvar)`, in batches, in inference mode.
+
+        `x`: array or tensor of shape `(N, 1, 28, 28)`, on any device; for example, a whole dataset.
+        `batch_size`: how many images to send to the model's device at a time.
+
+        Returns tensors of shape `(N, latent_dim)`, on the model's device. Leaves the model's mode as it was.
+        """
+        return self._batched_inference(self.encoder, x, batch_size)
+
+    def predict(self, x, *, batch_size: int = 1024) -> torch.Tensor:
+        """Send a dataset on a full round-trip through the autoencoder, in batches, in inference mode.
+
+        Arguments as in `encode`. Returns a tensor of shape `(N, 1, 28, 28)`, on the model's device.
+        Leaves the model's mode as it was.
+        """
+        return self._batched_inference(self, x, batch_size)
+
+    # --------------------------------------------------------------------------------
     # Other custom methods, specific to a CVAE.
 
     def reparameterize(self, mean: torch.Tensor, logvar: torch.Tensor) -> typing.Tuple[torch.Tensor, torch.Tensor]:
@@ -874,7 +909,7 @@ class CVAE(nn.Module):
         """
         if z is None:
             # Sample the code points from the latent prior.
-            z = torch.randn(100, self.latent_dim, device=next(self.parameters()).device)
+            z = torch.randn(100, self.latent_dim, device=self.device)
         P = self.decoder(z)
         lam = torch.sigmoid(P)  # probability for discrete Bernoulli; λ parameter of continuous Bernoulli
         # For the discrete Bernoulli distribution, the mean is the same as the Bernoulli parameter,

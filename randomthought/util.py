@@ -1,6 +1,7 @@
 """Various small utilities."""
 
-__all__ = ["preprocess_images",
+__all__ = ["eval_mode",
+           "preprocess_images",
            "compute_squared_l2_error",
            "sorted_by_l2_error",
            "batched",
@@ -8,6 +9,7 @@ __all__ = ["preprocess_images",
            "create_directory",
            "clear_and_create_directory"]
 
+from contextlib import contextmanager
 from functools import wraps
 import os
 import pathlib
@@ -16,6 +18,24 @@ import typing
 import numpy as np
 
 import torch
+
+# --------------------------------------------------------------------------------
+
+@contextmanager
+def eval_mode(module: torch.nn.Module):
+    """Context manager: put `module` in inference mode, and restore its previous mode on exit.
+
+    Usage::
+
+        with eval_mode(model):
+            ...  # dropout is off here
+    """
+    was_training = module.training
+    module.eval()
+    try:
+        yield module
+    finally:
+        module.train(was_training)
 
 # --------------------------------------------------------------------------------
 

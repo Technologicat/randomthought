@@ -8,18 +8,20 @@ __all__ = ["active_units",
            "negative_log_likelihood",
            "mutual_information"]
 
+import math
+
 from unpythonic import timer
 
-import tensorflow as tf
+import torch
 
 from .cvae import log_normal_pdf, log_px_z
-from .util import batched
+from .util import batched, eval_mode
 
 
 def active_units(model, x, *, batch_size=1024, eps=0.1):
     """[performance statistic] Compute AU, the number of latent active units.
 
-    `x`: tensor of shape (N, 28, 28, 1); grayscale pictures
+    `x`: array or tensor of shape (N, 1, 28, 28); grayscale pictures
 
     It is preferable to pass as much data as possible (e.g. all of the
     test data) to get a good estimate of AU.
@@ -108,29 +110,30 @@ def active_units(model, x, *, batch_size=1024, eps=0.1):
     #
     # The -1 is Bessel's correction, accounting for the fact that the population mean
     # is unknown, so we use the sample mean, which is not independent of the samples.
-    μ, ignored_logσ = model.encoder.predict(x, batch_size=batch_size)
-    xbar = tf.reduce_mean(x, axis=0)  # pixelwise mean (over dataset)
-    μbar = tf.reduce_mean(μ, axis=0)  # latent-dimension-wise mean (over dataset)
+    x = torch.as_tensor(x)
+    μ, ignored_logσ = model.encode(x, batch_size=batch_size)
+    xbar = torch.mean(x, dim=0).to(model.device)  # pixelwise mean (over dataset)
+    μbar = torch.mean(μ, dim=0)  # latent-dimension-wise mean (over dataset)
 
     # Like the scatter matrix in statistics, but summed over pixels and channels of `x`.
     # https://en.wikipedia.org/wiki/Scatter_matrix
     @batched(batch_size)  # won't fit in VRAM on the full training dataset
-    def scatter(x, μ):  # ([N, xy, nx, c], [N, xy, nx, c]) -> [N, latent_dim]
-        xdiff = tf.reduce_sum((x - xbar), axis=[1, 2, 3])  # TODO: is this the right kind of reduction here?
+    def scatter(x, μ):  # ([N, c, ny, nx], [N, latent_dim]) -> [N, latent_dim]
+        xdiff = torch.sum((x.to(model.device) - xbar), dim=[1, 2, 3])  # TODO: is this the right kind of reduction here?
         outs = []
         for d in range(model.latent_dim):  # covar(x, z_d)
             outs.append(xdiff * (μ[:, d] - μbar[d]))  # -> [batch_size]
-        return tf.stack(outs, axis=-1)  # -> [batch_size, latent_dim]
+        return torch.stack(outs, dim=-1)  # -> [batch_size, latent_dim]
     # TODO: could be useful to compute just `sample_covar`, without reducing to AU. Export a function for that, too.
-    N = tf.shape(x)[0]
-    sample_covar = (1. / (float(N) - 1.)) * tf.reduce_sum(scatter(x, μ), axis=0)
-    return int(tf.reduce_sum(tf.where(tf.greater(tf.math.abs(sample_covar), eps), 1.0, 0.0)))
+    N = x.shape[0]
+    sample_covar = (1. / (float(N) - 1.)) * torch.sum(scatter(x, μ), dim=0)
+    return int(torch.sum(torch.abs(sample_covar) > eps))
 
 
 def negative_log_likelihood(model, x, *, batch_size=1024, n_mc_samples=10):
     """[performance statistic] Estimate the mean NLL of data `x` under `model`.
 
-    `x`: tensor of shape (N, 28, 28, 1); grayscale pictures
+    `x`: array or tensor of shape (N, 1, 28, 28); grayscale pictures
 
     Returns a float.
 
@@ -179,7 +182,8 @@ def negative_log_likelihood(model, x, *, batch_size=1024, n_mc_samples=10):
       https://arxiv.org/pdf/2105.14859.pdf
     """
     print("NLL: encoding...")
-    mean, logvar = model.encoder.predict(x, batch_size=batch_size)
+    x = torch.as_tensor(x)
+    mean, logvar = model.encode(x, batch_size=batch_size)
 
     @batched(batch_size)
     def logratio(x, mean, logvar):  # positional parameters get @batched
@@ -189,18 +193,19 @@ def negative_log_likelihood(model, x, *, batch_size=1024, n_mc_samples=10):
             LL (this):  log( E[z ~ qϕ(z|x)](pθ(x, z) / qϕ(z|x)) )
             ELBO:       E[z ~ qϕ(z|x)] (log pθ(x, z) - log qϕ(z|x))
 
-        `x`: tensor of shape (N, 28, 28, 1); data batch of grayscale pictures
+        `x`: tensor of shape (N, 1, 28, 28); data batch of grayscale pictures
         `mean`, `logvar`: output of encoder with input `x`
 
         Returns a tensor of shape (N,).
         """
+        x = x.to(model.device)
         ignored_eps, z = model.reparameterize(mean, logvar)  # draw MC sample
         # Rewriting the joint probability:
         #   pθ(x, z) = pθ(x|z) pθ(z)
         # we have
         #   log pθ(x, z) = log(pθ(x|z) pθ(z))
         #                = log pθ(x|z) + log pθ(z)
-        logpx_z = log_px_z(model, x, z, training=False)  # log pθ(x|z)
+        logpx_z = log_px_z(model, x, z)                  # log pθ(x|z)
         logpz = log_normal_pdf(z, 0., 0.)                # log pθ(z)
         logpxz = logpx_z + logpz                         # log pθ(x, z)
 
@@ -209,21 +214,22 @@ def negative_log_likelihood(model, x, *, batch_size=1024, n_mc_samples=10):
         return logpxz - logqz_x
 
     print(f"NLL: MC sampling (n = {n_mc_samples})...")
-    acc = [logratio(x, mean, logvar) for _ in range(n_mc_samples)]  # -> [[N], [N], ...]
-    acc = tf.stack(acc, axis=1)  # -> [N, n_mc_samples]
+    with torch.no_grad(), eval_mode(model):
+        acc = [logratio(x, mean, logvar) for _ in range(n_mc_samples)]  # -> [[N], [N], ...]
+    acc = torch.stack(acc, dim=1)  # -> [N, n_mc_samples]
 
     #   log E[z ~ qϕ(z|x)]( pθ(x, z) / qϕ(z|x) )
     # ≈ log( (1/S) ∑s (pθ(x, z[s]) / qϕ(z[s]|x)) )       (MC estimate)
     # = log(1/S) + log( ∑s (pθ(x, z[s]) / qϕ(z[s]|x)) )
     # = log(1/S) + logsumexp( log pθ(x, z[s]) - log qϕ(z[s]|x) )
     print("NLL: computing MC estimate...")
-    out = tf.reduce_logsumexp(acc, axis=1)  # [N]
-    out += tf.math.log(1. / float(n_mc_samples))
+    out = torch.logsumexp(acc, dim=1)  # [N]
+    out += math.log(1. / float(n_mc_samples))
 
     # E[x ~ pd(x)](...),  where `pd(x)` is the data distribution
-    out = tf.reduce_mean(out, axis=0)  # scalar
+    out = torch.mean(out, dim=0)  # scalar
 
-    return -out.numpy()  # *negative* log-likelihood
+    return -out.item()  # *negative* log-likelihood
 
 
 def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
@@ -289,7 +295,8 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
       https://arxiv.org/pdf/1807.04863.pdf
     """
     print("MI: Encoding `x` into latent space...")
-    all_x_mean, all_x_logvar = model.encoder.predict(x, batch_size=batch_size)  # prevent re-batching into smaller subbatches
+    x = torch.as_tensor(x)
+    all_x_mean, all_x_logvar = model.encode(x, batch_size=batch_size)
 
     # TODO: Refactor this, useful as-is (the "KL" statistic reported in some papers).
     #
@@ -310,7 +317,7 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
         `nz`: number of `z` MC samples for estimating the expectation.
         """
         # # mean, logvar: [N, latent_dim]
-        # mean, logvar = model.encoder.predict(x, batch_size=batch_size)  # prevent re-batching into smaller subbatches
+        # mean, logvar = model.encode(x, batch_size=batch_size)
         mean, logvar = all_x_mean, all_x_logvar
         @batched(batch_size)
         def logratio(mean, logvar):  # positional parameters get @batched
@@ -322,16 +329,16 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
 
         # # E[z ~ qϕ(z|x)](...)
         # out = [logratio(mean, logvar) for _ in range(nz)]  # [[N], [N], ...]
-        # out = tf.stack(out, axis=1)  # -> [N, n_mc_samples]
-        # out = tf.reduce_mean(out, axis=1)  # [N]
+        # out = torch.stack(out, dim=1)  # -> [N, n_mc_samples]
+        # out = torch.mean(out, dim=1)  # [N]
 
         # E[z ~ qϕ(z|x)](...), vectorized
-        mean = tf.repeat(mean, nz, axis=0)  # [nz * N, latent_dim] (`μ` corresponding to each `x` repeated `nz` times, contiguously)
-        logvar = tf.repeat(logvar, nz, axis=0)  # [nz * N, latent_dim]
+        mean = torch.repeat_interleave(mean, nz, dim=0)  # [nz * N, latent_dim] (`μ` corresponding to each `x` repeated `nz` times, contiguously)
+        logvar = torch.repeat_interleave(logvar, nz, dim=0)  # [nz * N, latent_dim]
         out = logratio(mean, logvar)  # [nz * N]
         # de-interleaving reshape: [x0_s0, x0_s1, ..., x1_s0, x1_s1, ...] -> [x0_s0, x1_s0, ...], [x0_s1, x1_s1, ...], ...
-        mc_samples = [out[j::nz] for j in range(nz)]  # [nz, N]
-        out = tf.reduce_mean(mc_samples, axis=0)  # [N]
+        mc_samples = torch.stack([out[j::nz] for j in range(nz)])  # [nz, N]
+        out = torch.mean(mc_samples, dim=0)  # [N]
         return out
 
     # The first DKL term. For each given `x`:
@@ -404,10 +411,8 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
 
             `n`: how many `x` to return (as tensor of shape (n,))
             """
-            # https://stackoverflow.com/questions/50673363/in-tensorflow-randomly-subsample-k-entries-from-a-tensor-along-0-axis
-            ks = tf.range(tf.shape(x)[0])
-            random_ks = tf.random.shuffle(ks)[:n]
-            return tf.gather(x, random_ks)
+            random_ks = torch.randperm(x.shape[0])[:n]
+            return x[random_ks]
 
         def sample_qz(n):
             """Ancestrally sample `z ~ qφ(z)`.
@@ -417,7 +422,7 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
             # Step 1: randomly pick `n` samples from the dataset.
             xs = sample_x(n)
             # Step 2: sample one `z` for each `x`.
-            mean, logvar = model.encoder.predict(xs, batch_size=batch_size)
+            mean, logvar = model.encode(xs, batch_size=batch_size)
             ignored_eps, zs = model.reparameterize(mean, logvar)
             return zs
 
@@ -440,13 +445,13 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
 
                 # For each sample `xk`, evaluate `log qϕ(z|xk)`, at the already sampled `z`.
                 # For this we need the variational posterior parameters, so encode `xk`:
-                mean, logvar = model.encoder.predict(xk, batch_size=batch_size)  # each of mean, logvar: [nx, latent_dim]
+                mean, logvar = model.encode(xk, batch_size=batch_size)  # each of mean, logvar: [nx, latent_dim]
 
-            z_broadcast = tf.expand_dims(z, axis=0)
+            z_broadcast = torch.unsqueeze(z, dim=0)
             logqz_x = log_normal_pdf(z_broadcast, mean, logvar)  # log qϕ(z|x)  # [nx]
-            logqz = tf.reduce_logsumexp(logqz_x)
-            n = float(tf.shape(logqz_x))
-            logqz += tf.math.log(1. / n)  # scaling in the expectation operator
+            logqz = torch.logsumexp(logqz_x, dim=0)
+            n = float(logqz_x.shape[0])
+            logqz += math.log(1. / n)  # scaling in the expectation operator
             return logqz
 
         # TODO: vectorize for many `z` at once
@@ -456,7 +461,7 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
             `nx`: number of MC samples for aggregating `qφ(z)`
             """
             logqz = compute_logqz(z, nx)
-            z_broadcast = tf.expand_dims(z, axis=0)
+            z_broadcast = torch.unsqueeze(z, dim=0)
             logpz = log_normal_pdf(z_broadcast, 0., 0.)
             return logqz - logpz
 
@@ -471,8 +476,8 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
             logratios.append(logratio(z, nx))
         # E[z ~ qϕ(z)](...)
         # logratios: [nz]
-        dkl = tf.reduce_mean(logratios)  # scalar
-        return dkl.numpy()
+        dkl = torch.mean(torch.cat(logratios))  # scalar
+        return dkl.item()
 
     print("MI: Computing DKL(qϕ(z) ‖ pθ(z))...")
     with timer() as tim:
@@ -482,15 +487,15 @@ def mutual_information(model, x, *, batch_size=1024, nz=30, nx="all"):
     MI = first_dkl_term - second_dkl_term
 
     # E[x ~ pd(x)](...)
-    dkl = tf.reduce_mean(first_dkl_term).numpy()
-    MI = tf.reduce_mean(MI).numpy()
+    dkl = torch.mean(first_dkl_term).item()
+    MI = torch.mean(MI).item()
     return dkl, MI
 
 
 # --------------------------------------------------------------------------------
 # Helper functions
 
-# TODO: `logsumexp` unused, since `tf` has a more performant implementation. The `smoothmax` math is interesting, though. Move to `unpythonic.numutil`?
+# TODO: `logsumexp` unused, since `torch` has a more performant implementation. The `smoothmax` math is interesting, though. Move to `unpythonic.numutil`?
 def logsumexp(x):
     """`log(∑k exp(x[k]))`, computed in terms of `x[k]`, without evaluating `exp(x[k])`.
 
@@ -501,7 +506,7 @@ def logsumexp(x):
     This is mostly numerically stable, and particularly useful when only the
     logarithms are available (e.g. to prevent overflow from very large exponents).
 
-    See also `tf.math.reduce_logsumexp`, but this uses a different algorithm.
+    See also `torch.logsumexp`, but this uses a different algorithm.
     TF computes::
 
       m + log(sum(exp(x - m))),  where  m = max(x)
@@ -720,17 +725,17 @@ def logsumexp(x):
     `𝕄` notation, and mathematical clarity has been slightly improved.
     """
     def smoothmax(x, y):
-        return x + tf.math.softplus(y - x)
-    logxs = tf.sort(x, axis=0, direction="ASCENDING")
+        return x + torch.nn.functional.softplus(y - x)
+    logxs, _ = torch.sort(x, dim=0)
     logsum = logxs[0]
     for logx in logxs[1:]:
         logsum = smoothmax(logsum, logx)
     return logsum
-    # logxs = tf.sort(logxs, axis=0, direction="ASCENDING")
+    # logxs, _ = torch.sort(logxs, dim=0)
     # # # What we want to do:
     # # from unpythonic import window
     # # out = logxs[0]  # log(x[0])
     # # for prev, curr in window(2, logxs):  # log(x[k]) - log(x[k-1])
-    # #     out += tf.math.softplus(curr - prev)
-    # sp_diffs = tf.math.softplus(logxs[1:] - logxs[:-1])  # softplus(log(x[k]) - log(x[k-1]))
-    # return logxs[0] + tf.reduce_sum(sp_diffs)
+    # #     out += torch.nn.functional.softplus(curr - prev)
+    # sp_diffs = torch.nn.functional.softplus(logxs[1:] - logxs[:-1])  # softplus(log(x[k]) - log(x[k-1]))
+    # return logxs[0] + torch.sum(sp_diffs)
