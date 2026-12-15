@@ -7,7 +7,8 @@ helpers). The README's PDE accelerator is the motivation, not the contents.
 **The port from TensorFlow to PyTorch is in progress**: `briefs/pytorch-port-brief.md` holds the plan, the
 decisions and the order of work. A module that still imports TensorFlow is not yet ported, and
 `randomthought/__init__.py` re-exports only the ported ones. Steps 1 and 2 (packaging, the differentiator) are
-done; the CVAE is next.
+done. In step 3, the model is ported (`layers`, `resnet`, `cvae`, `clr`); the weight-transplant test is next, then
+`plotter`, `perfstats` and the training demo.
 
 **Re-exported names must be unique, and none may be the name of a submodule**: the package star-imports its
 modules, where a later name silently replaces an earlier one, and a function named like a submodule replaces the
