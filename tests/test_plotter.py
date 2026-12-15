@@ -50,13 +50,18 @@ def test_plotters_run(model_and_data):
     overlay_datapoints(x, labels, figdata)
     assert model.training, "plotting changed the model's mode"
 
-def test_plot_manifold_runs():
+def test_plot_manifold_redraws_rather_than_accumulates():
+    """Called once an epoch on the same figure, it must replace its Axes, not add to them."""
     pytest.importorskip("openTSNE")
     pytest.importorskip("umap")
     torch.manual_seed(0)
     model = CVAE(latent_dim=4, variant=0)
     x = np.random.default_rng(0).random((60, 1, 28, 28), dtype=np.float32)
-    plot_manifold(x, np.arange(60) % 3, model=model, k=10, methods="fast", figno=3)
+    counts = []
+    for epoch in range(3):
+        plot_manifold(x, np.arange(60) % 3, model=model, k=10, methods="fast", figno=3, epoch=epoch)
+        counts.append(len(plt.figure(3).axes))
+    assert counts == [counts[0]] * 3, f"Axes in the figure after each call: {counts}"
     plt.close("all")
 
 def test_pause_runs_on_a_noninteractive_backend():

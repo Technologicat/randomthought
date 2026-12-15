@@ -899,10 +899,13 @@ def plot_manifold(x: ArrayLike,
     # Plot the result
     #
     fig = plt.figure(figno)
-    if not fig.axes:
-        plt.subplot(nrows, ncols, 1)  # create Axes
-        fig.set_figwidth(ncols * 5 + extra_width)
-        fig.set_figheight(nrows * 5)
+    # Start from an empty figure each time. A colorbar takes its space from the Axes it is attached to, and
+    # `plt.subplot` then no longer recognizes that Axes as the one in its slot, so it would add a new one,
+    # and the old ones would pile up underneath, each call making the figure slower to draw.
+    fig.clf()
+    plt.subplot(nrows, ncols, 1)  # create Axes
+    fig.set_figwidth(ncols * 5 + extra_width)
+    fig.set_figheight(nrows * 5)
     fig.tight_layout()  # prevent axes crawling
 
     cmap = mpl.colormaps.get("viridis")
