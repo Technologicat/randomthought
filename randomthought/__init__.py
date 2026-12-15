@@ -13,6 +13,7 @@ except PackageNotFoundError:  # running from a source tree without an installed 
 # TODO (pytorch-port brief): re-export each module's public API here, with a star import, as it is ported
 # from TensorFlow. Until then a module still imports TensorFlow, which the package no longer depends on.
 
+from .differentiate import *  # noqa: F401, F403
 from .padding import *  # noqa: F401, F403
-from .xgesv import *  # noqa: F401, F403
 from .smoothing import *  # noqa: F401, F403
+from .xgesv import *  # noqa: F401, F403

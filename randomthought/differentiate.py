@@ -9,124 +9,86 @@ serial CPU implementation would solve the local systems one by one, thus explici
 This method produces approximations for the denoised function value, the jacobian, and the hessian in one go,
 by solving local 6×6 linear equation systems.
 
-This is basically a technique demo; this can be GPU-accelerated with TF, so we can use it to evaluate the
-spatial derivatives in the PDE residual in a physically informed loss for up to 2nd order PDEs.
+This is basically a technique demo; this can be GPU-accelerated, so we can use it to evaluate the spatial
+derivatives in the PDE residual in a physically informed loss for up to 2nd order PDEs.
 
 A potential issue is that the VAE output might contain some noise, so to be safe, we need a method that can handle noisy input.
 
-The hifiest/recommended algorithm (`prepare`/`solve`) is also fully autodifferentiable, so that you can
-differentiate the spatial jacobian and hessian with regard to e.g. neural network parameters (if a neural
-network produced the input bitmap image), but how useful that is depends on exactly how your parameters
-affect the pixels. This is an area that needs to be explored more fully.
+The algorithm here (`prepare`, then `solve`) is fully autodifferentiable, so that you can differentiate the
+spatial jacobian and hessian with regard to e.g. neural network parameters (if a neural network produced the
+input bitmap image), but how useful that is depends on exactly how your parameters affect the pixels. This is
+an area that needs to be explored more fully.
+
+In the interior of the image, every pixel uses the same stencil, so there the whole computation is a linear,
+translation-invariant filter: a weighted 2D Savitzky–Golay filter (Savitzky & Golay, 1964). `solve_fast` uses
+this, computing the interior by convolution and solving only near the edges.
 
 We need only the very basics here, but we can take some VRAM and computation time saving shortcuts, because
 we operate on a cartesian pixel grid. A complete Cython implementation of WLSQM on arbitrary point clouds,
 and documentation, can be found at:
     https://github.com/Technologicat/python-wlsqm
+
+The older algorithms, which extrapolate the image past its edges instead of clipping the stencil there, are in
+`differentiate_padded`.
 """
 
-__all__ = ["prepare", "solve",  # The hifiest algorithm, accurate, fast, uses a lot of VRAM. Recommended if you have the VRAM.
-           "solve_lu", "solve_lu_custom",  # alternative solve step
+__all__ = ["prepare", "solve",  # The recommended algorithm: accurate, fast, uses a lot of VRAM.
+           "solve_fast",  # like `solve`, but the interior by convolution: several times faster
+           "solve_lu", "solve_lu_custom",  # alternative solve steps
            "multi_to_linear", "linear_to_multi",  # Conversion between meshgrid multi-index and linear index.
-           "hifier_differentiate",  # Second best algorithm, not as accurate near corners, slower, uses less VRAM. Recommended for low-VRAM setups.
-           "hifi_differentiate",   # Third best algorithm, a variant of the second.
-           "differentiate",  # kernel for `hifi*`, can also be used separately for interior-only (fast), or with low-quality extrapolation at edges
-           "fit_quadratic",  # kernel for `hifi*`; like `differentiate`, but compute function values too
-           "fit_linear",  # kernel for `hifi*`; like `fit_quadratic`, but perform a locally linear fit instead
-           "fit_constant",  # kernel for `hifi*`; like `fit_quadratic`, but perform a locally constant fit instead
-           "coeffs_diffonly",  # for interpreting output of `differentiate`
-           "coeffs_full"]  # for interpreting output of all other algorithms
+           "coeffs_full"]  # for interpreting the output
 
 import gc
 import math
 import typing
 
-from unpythonic import timer
+from unpythonic import si_prefix, timer
 
 import numpy as np
 
-import tensorflow as tf
+import torch
 
-from .padding import pad_quadratic_2d, pad_linear_2d
-from .xgesv import solve_kernel as lusolve
+from .xgesv import permutation_from_pivots, solve as lusolve
 
-coeffs_diffonly = {"dx": 0, "dy": 1, "dx2": 2, "dxdy": 3, "dy2": 4}  # for interpreting output of `differentiate`
-coeffs_full = {"f": 0, "dx": 1, "dy": 2, "dx2": 3, "dxdy": 4, "dy2": 5}  # for interpreting output of all other algorithms
+coeffs_full = {"f": 0, "dx": 1, "dy": 2, "dx2": 3, "dxdy": 4, "dy2": 5}  # for interpreting the output of the solvers
 
 
-# TODO: move `sizeof_tensor` to a utility module
-dtype_to_bytes = {tf.float16: 2,  # TODO: better way?
-                  tf.float32: 4,
-                  tf.float64: 8,
-                  tf.int8: 1,
-                  tf.int16: 2,
-                  tf.int32: 4,
-                  tf.int64: 8}
-def sizeof_tensor(x: tf.Tensor, *, to_human: bool = True) -> int:
-    """[debug utility] Get the size of `tf.Tensor` or `tf.RaggedTensor`, in bytes.
+def sizeof_tensor(x: torch.Tensor, *, to_human: bool = True) -> typing.Union[int, str]:
+    """[debug utility] Get the size of a `torch.Tensor`, in bytes.
 
     This is the memory required for storing the actual data values.
     If you need to measure the Python object overhead, use `sys.getsizeof(x)`.
 
-    `to_human`: If `True`, return results as a string in 10-based SI units
-                (bytes, kB, MB, GB, TB).
+    `to_human`: If `True`, return results as a string with an SI prefix (kB, MB, GB, ...).
                 If `False`, return the raw int value in bytes.
     """
-    if isinstance(x, tf.RaggedTensor):
-        # https://www.tensorflow.org/api_docs/python/tf/experimental/DynamicRaggedShape
-        storage_shape = tf.shape(x).inner_shape
-    else:
-        storage_shape = tf.shape(x)
-    nel = int(tf.reduce_prod(storage_shape))
-    size = nel * dtype_to_bytes[x.dtype]
+    size = x.element_size() * x.nelement()
     if not to_human:
         return size
-    if size // int(1e12) > 0:  # future-proof mildly
-        return f"{size / 1e12:0.3g} TB"
-    if size // int(1e9) > 0:
-        return f"{size / 1e9:0.3g} GB"
-    if size // int(1e6) > 0:
-        return f"{size / 1e6:0.3g} MB"
-    if size // int(1e3) > 0:
-        return f"{size / 1e3:0.3g} kB"
-    return f"{size} bytes"
-
-
-def measure_graph_size(f, *args):
-    """[debug utility] Print how many nodes a given `@tf.function`, with given arguments, has in its graph.
-
-    Automatically trace the graph first, if not done yet.
-
-    Taken from:
-        https://www.tensorflow.org/guide/function#looping_over_python_data
-    """
-    g = f.get_concrete_function(*args).graph
-    print(f"{f.__name__}({', '.join(map(str, args))}) contains {len(g.as_graph_def().node)} nodes in its graph")
+    return f"{si_prefix(size, precision=3, always_separate=True)}B"
 
 
 # --------------------------------------------------------------------------------
 # Advanced API. Fastest GPU implementation. Best results. Needs most VRAM.
 #
-# Recommended if you have the VRAM.
 # You most likely want just `prepare` and `solve`.
 
-def multi_to_linear(iyix: tf.Tensor, *, shape: tf.Tensor):
+def multi_to_linear(iyix: typing.Union[np.ndarray, torch.Tensor], *, shape: typing.Sequence[int]):
     """[DOF mapper] Convert meshgrid multi-index to linear index.
 
     We assume C storage order (column index changes fastest).
 
-    `iyix`: rank-2 tensor of meshgrid multi-indices, `[[iy0, ix0], [iy1, ix1], ...]`.
+    `iyix`: rank-2 array or tensor of meshgrid multi-indices, `[[iy0, ix0], [iy1, ix1], ...]`.
             Index offsets are fine, too.
-    `shape`: rank-1 tensor, containing [ny, nx].
+    `shape`: `[ny, nx]`.
 
-    Returns: rank-1 tensor of linear indices, `[idx0, idx1, ...]`.
+    Returns: rank-1 array or tensor (as the input) of linear indices, `[idx0, idx1, ...]`.
              If input was offsets, returns offsets.
     """
     nx = int(shape[1])
-    idx = iyix[:, 0] * nx + iyix[:, 1]
-    return idx
+    return iyix[:, 0] * nx + iyix[:, 1]
 
-def linear_to_multi(idx: tf.Tensor, *, shape: tf.Tensor):
+def linear_to_multi(idx: torch.Tensor, *, shape: typing.Sequence[int]):
     """[DOF mapper] Convert linear index to meshgrid multi-index.
 
     We assume C storage order (column index changes fastest).
@@ -135,21 +97,22 @@ def linear_to_multi(idx: tf.Tensor, *, shape: tf.Tensor):
     (+1, +255), or (+2, -1)?), so this only works for indices, not index offsets.
 
     `idx`: rank-1 tensor of linear indices, `[idx0, idx1, ...]`.
-    `shape`: rank-1 tensor, containing [ny, nx].
+    `shape`: `[ny, nx]`.
 
     Returns: rank-2 tensor of meshgrid multi-indices, `[[iy0, ix0], [iy1, ix1], ...]`.
     """
     nx = int(shape[1])
-    iy, ix = tf.experimental.numpy.divmod(idx, nx)  # TF 2.13
-    return tf.stack([iy, ix], axis=1)  # -> [[iy0, ix0], [iy1, ix1], ...]
+    return torch.stack([torch.div(idx, nx, rounding_mode="floor"), torch.remainder(idx, nx)], dim=1)
 
 
-def _assemble_a(c: tf.Tensor,
-                point_to_stencil: tf.Tensor,
-                dtype: tf.DType,
-                format: str,
-                low_vram: bool,  # unused
-                low_vram_batch_size: int) -> tf.Tensor:  # unused
+def _half_precision(dtype: torch.dtype) -> torch.dtype:
+    """The storage dtype for the coefficient tensor `c` in low-VRAM mode: half the precision of `dtype`."""
+    return torch.float32 if dtype == torch.float64 else torch.float16
+
+def _assemble_a(c: torch.Tensor,
+                point_to_stencil: torch.Tensor,
+                dtype: torch.dtype,
+                format: str) -> typing.Union[torch.Tensor, typing.Tuple[torch.Tensor, torch.Tensor]]:
     """[internal helper] Assemble the system matrix.
 
     The formula is::
@@ -158,152 +121,38 @@ def _assemble_a(c: tf.Tensor,
 
     For the parameters, see `prepare`.
 
-    Returns a `tf.Tensor` of shape [npoints, 6, 6].
+    Returns a tensor of shape [npoints, 6, 6] (format "A"), or the pair `(LU, pivots)` of
+    `torch.linalg.lu_factor`, of shapes [npoints, 6, 6] and [npoints, 6] (format "LUp").
     """
-    @tf.function
-    def _assemble_aij(c: tf.Tensor,
-                      i: tf.Tensor,
-                      j: tf.Tensor) -> tf.Tensor:
-        # We upcast after slicing to save VRAM.
-        # We always use float64 to compute the elements of `A` for optimal accuracy, even if our storage `dtype` happens to be float16.
-        # There aren't that many instances even for large stencils, so even at 1:32 speed, this is fine.
-        ci = tf.cast(c[:, :, i], tf.float64, name="cast_ci_to_compute")  # -> [#n, #k], where #k is ragged (number of neighbors in stencil for pixel `n`)
-        cj = tf.cast(c[:, :, j], tf.float64, name="cast_cj_to_compute")  # -> [#n, #k]
-        Aij = tf.reduce_sum(ci * cj, axis=1, name="assemble_Aij")  # [#n, #k] -> [#n]
-        return Aij
-
-    # `A` is square, so this is also `ncols`.
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (6 for quadratic in 2D)
-
     # On a *uniform* meshgrid, it is enough to do the assembly for each stencil once.
-    # Here the `c` that comes in has shape [#stencils, #k, #rows], where #k is ragged.
+    # Here the `c` that comes in has shape [#stencils, #k, #rows].
     #
     # Even for large neighborhood sizes `N`, the number of unique stencils is
     # a couple thousand at most; hence we don't need to save VRAM here.
     #
-    # # Python loop version:
-    # rows = []
-    # for i in range(nrows):
-    #     row = []
-    #     for j in range(nrows):
-    #         Aij = _assemble_aij(c, tf.constant(i, dtype=tf.int64), tf.constant(j, dtype=tf.int64))
-    #         row.append(tf.cast(Aij, dtype, name="cast_Aij_to_storage"))
-    #     row = tf.stack(row, axis=1)  # -> [#stencils, #cols]
-    #     rows.append(row)
-    # A = tf.stack(rows, axis=1)  # [[#stencils, #cols], [#stencils, #cols], ...] -> [#stencils, #rows, #cols]
-
-    # We can still go a bit faster (for large stencil sizes) by accelerating the loops.
-    # For small stencil sizes, this costs some compile time, but not much.
-    # TODO: On a 6 GB card, runs out of VRAM in `reduce_sum` at `N=30.5, p=2.0` (256×256); without compiling this part, runs fine at `N=40.5`, still moderately fast.
-    # @tf.function
-    def _assemble():
-        rows = tf.TensorArray(dtype, size=nrows)
-        for i in tf.range(nrows):
-            row = tf.TensorArray(dtype, size=nrows)
-            for j in tf.range(nrows):
-                Aij = _assemble_aij(c, i, j)  # -> [#stencils]
-                row = row.write(j, tf.cast(Aij, dtype, name="cast_Aij_to_storage"))
-            row = row.stack()  # -> [#cols, #stencils]
-            rows = rows.write(i, row)
-        rows = rows.stack()  # -> [#rows, #cols, #stencils]
-        A = tf.transpose(rows, [2, 0, 1])  # -> [#stencils, #rows, #cols]
-        return A
-    A = _assemble()
-
-    # # DEBUG: If the x and y scalings work, the range of values in `A` should be approximately [0, (2 * N + 1)²].
-    # # The upper bound comes from the maximal number of points in the stencil, and is reached when gathering this many "ones" in the constant term.
-    # absA = tf.abs(A)
-    # print(f"A[n, i, j] ∈ [{tf.reduce_min(absA):0.6g}, {tf.reduce_max(absA):0.6g}]")
-
-    # TODO: DEBUG: sanity check that each `A[n, :, :]` is symmetric.
+    # We always use float64 to compute the elements of `A` for optimal accuracy, even if our storage `dtype`
+    # happens to be float16. There aren't that many instances even for large stencils, so even at 1:32 speed,
+    # this is fine.
+    c64 = c.to(torch.float64)
+    A = torch.einsum("ski,skj->sij", c64, c64)  # -> [#stencils, #rows, #cols]
 
     if format == "A":
         # Replicate so that each pixel gets its own copy.
         # `A` doesn't take much VRAM, and it's easy to send this format to the linear system solver.
-        A = tf.gather(A, point_to_stencil, axis=0)  # [#n, #rows, #cols]
-        return A
+        return A.to(dtype)[point_to_stencil]  # [#n, #rows, #cols]
     # format == "LUp":
-    # Compute the LU decompositions before replicating.
-    # `A` is rather small, so we can always do this at float64 precision for best accuracy.
-    if dtype is not tf.float64:
-        A = tf.cast(A, tf.float64)
-    LU, perm = tf.linalg.lu(A)
-    LU = tf.cast(LU, dtype)
-    # Replicate.
-    LU = tf.gather(LU, point_to_stencil, axis=0)
-    perm = tf.gather(perm, point_to_stencil, axis=0)
-    return LU, perm
+    # Compute the LU decompositions before replicating. `A` is rather small, so we do this at float64 precision.
+    # Neither `torch.linalg.lu_factor` nor `lu_solve` has a float16 kernel; `solve_lu_custom` takes those.
+    LU, pivots = torch.linalg.lu_factor(A)
+    return LU.to(dtype)[point_to_stencil], pivots[point_to_stencil]
 
-    # # For documentation: assembly algorithm for general topologies.
-    # # Here the `c` that comes in has shape [#n, #k, #rows], where #k is ragged.
-    # if not low_vram:
-    #     # `einsum` doesn't support `RaggedTensor`. What we want to do:
-    #     # # A = tf.einsum("nki,nkj->nij", c, c)
-    #     # So we do it manually.
-    #     # When enough VRAM is available, this is the simplest way to do the assembly:
-    #     rows = []
-    #     for i in range(nrows):
-    #         ci = tf.cast(c[:, :, i], tf.float32, name="cast_ci_to_compute")  # -> [#n, #k], where #k is ragged (number of neighbors in stencil for pixel `n`)
-    #         row = []
-    #         for j in range(nrows):
-    #             # Always use float32 to compute the elements of `A` for optimal accuracy, even if our storage `dtype` happens to be float16.
-    #             cj = tf.cast(c[:, :, j], tf.float32, name="cast_cj_to_compute")  # -> [#n, #k]
-    #             Aij = tf.reduce_sum(ci * cj, axis=1, name="assemble_Aij")  # [#n, #k] -> [#n]
-    #             row.append(tf.cast(Aij, dtype, name="cast_Aij_to_storage"))
-    #         row = tf.stack(row, axis=1)  # -> [#n, #cols]
-    #         rows.append(row)
-    # else:
-    #     # In low VRAM mode, we assemble `A` in batches (over the pixels).
-    #     # This is another straw that breaks the camel's back at N = 17.5 (with 6 GB VRAM).
-    #
-    #     # It significantly increases performance to split just this part off into a `tf.function`.
-    #     # Converting all of `_assemble_a` into a `tf.function` slows down instead (or runs out of VRAM).
-    #     #
-    #     # To avoid triggering retracing, we wrap the Python `int` scalars `i` and `j` into TF tensors.
-    #     # This runs slightly faster, even though we must then construct `tf.constant` tensors to send in scalars.
-    #     @tf.function
-    #     def _assemble_aij_batched(c_batch: tf.Tensor,
-    #                               i: tf.Tensor,
-    #                               j: tf.Tensor) -> tf.Tensor:
-    #         # We upcast after slicing to save VRAM.
-    #         ci = tf.cast(c_batch[:, :, i], tf.float32, name="cast_ci_to_compute")  # -> [#batch, #k], where #k is ragged (number of neighbors in stencil for pixel `n`)
-    #         cj = tf.cast(c_batch[:, :, j], tf.float32, name="cast_cj_to_compute")  # -> [#batch, #k]
-    #         Aij = tf.reduce_sum(ci * cj, axis=1, name="assemble_Aij")  # [#batch, #k] -> [#batch]
-    #         return Aij
-    #
-    #     npoints = int(tf.shape(c)[0])  # not inside a @tf.function, so this is ok.
-    #     n_batches = math.ceil(npoints / low_vram_batch_size)
-    #     batches = [[j * low_vram_batch_size, (j + 1) * low_vram_batch_size] for j in range(n_batches)]
-    #     batches[-1][-1] = npoints  # Set the final `stop` value to include all remaining tensor elements in the final batch.
-    #     rows_by_batch = []
-    #     for start, stop in batches:
-    #         c_batch = c[start:stop, :, :]  # [#n, #k, #cols] -> [#batch, #k, #cols], where #k is ragged
-    #         rows = []
-    #         for i in range(nrows):
-    #             row = []
-    #             for j in range(nrows):
-    #                 Aij = _assemble_aij_batched(c_batch,
-    #                                             tf.constant(i, dtype=tf.int64),
-    #                                             tf.constant(j, dtype=tf.int64))  # [#batch]
-    #                 row.append(tf.cast(Aij, dtype, name="cast_Aij_to_storage"))
-    #             row = tf.stack(row, axis=1)  # -> [#batch, #cols]
-    #             rows.append(row)
-    #         rows_by_batch.append(rows)
-    #     # Unsplit:
-    #     #   [[batch0_row0, batch0_row1, ..., batch0_row5], [batch1_row0, batch1_row1, ..., batch1_row5], ...] -> [row0, row1, ..., row5]
-    #     # `A` itself doesn't take much VRAM (less than 10 MB typically), so we don't have to worry about VRAM usage here.
-    #     rows = []
-    #     for rs in zip(*rows_by_batch):
-    #         rows.append(tf.concat(rs, axis=0))  # [#batch, #cols] -> [#n, #cols]
-    # A = tf.stack(rows, axis=1)  # [[#n, #cols], [#n, #cols], ...] -> [#n, #rows, #cols]
-    # return A
 
 def prepare(N: float,
-            X: typing.Union[np.array, tf.Tensor],
-            Y: typing.Union[np.array, tf.Tensor],
+            X: typing.Union[np.ndarray, torch.Tensor],
+            Y: typing.Union[np.ndarray, torch.Tensor],
             *,
             p: typing.Union[float, str] = 2.0,
-            dtype: tf.DType = tf.float32,
+            dtype: torch.dtype = torch.float32,
             format: str = "A",
             low_vram: bool = True,
             low_vram_batch_size: int = 8192,
@@ -313,10 +162,11 @@ def prepare(N: float,
 
     Each pixel is associated with a local quadratic model (in an overlapping patch of pixels).
 
-    This is the hifiest algorithm provided in this module. For what to do after `prepare`, see `solve`.
+    This is the recommended algorithm provided in this module. For what to do after `prepare`, see `solve`.
 
     This function precomputes the surrogate fitting coefficient tensor `c`, and the pixelwise `A` matrices.
-    Some of the preparation is performed on the CPU, the most intensive computations on the GPU.
+    The stencils are built on the CPU, the rest on the device of `X`: pass `X` and `Y` as CUDA tensors to
+    run on the GPU.
 
     NOTE: For large `N` and/or large input image resolution, this can take a lot of VRAM.
 
@@ -337,7 +187,7 @@ def prepare(N: float,
               The grid spacing must be uniform.
 
               You can control the accuracy and memory use of the distance computations by feeding
-              in `X` and `Y` as tensors with the desired dtype (see `tf.cast`).
+              in `X` and `Y` as tensors with the desired dtype.
 
     `p`: The p for p-norm that is used for deciding whether a grid point in the local [-N, N]²
          box belongs to the stencil.
@@ -348,22 +198,22 @@ def prepare(N: float,
          This is the most isotropic possible, avoiding directional artifacts when the surrogate fitter is
          used for denoising noisy function data.
 
-    `dtype`: The desired TensorFlow data type for the outputs `A`, `c`, and `scale`.
-             Outputs containing indices always have dtype `int32`.
+    `dtype`: The desired data type for the outputs `A`, `c`, and `scale`.
+             Outputs containing indices are always int64.
 
              The `dtype` parameter effectively sets both the storage and compute dtype of the solution
              that will be used by the `solve` functions (when called with the preparation returned by
              this function).
 
     `format`: One of "A" or "LUp":
-        "A": Format expected by `solve`. Recommended.
+        "A": Format expected by `solve` and `solve_fast`. Recommended.
              The returned `tensors` (see below) are `(A, c, scale, point_to_stencil, stencils, neighbors)`.
 
-        "LUp": Format expected by `solve_lu` (which can run also at float16).
-             The returned `tensors` (see below) are `(LU, perm, c, scale, point_to_stencil, stencils, neighbors)`.
+        "LUp": Format expected by `solve_lu` and `solve_lu_custom` (which can run also at float16).
+             The returned `tensors` (see below) are `(LU, pivots, c, scale, point_to_stencil, stencils, neighbors)`,
+             where `LU` and `pivots` are as from `torch.linalg.lu_factor`.
 
-        The returned tensors can be passed to `solve` or `solve_lu` (depending on `format`);
-        these solvers run completely on the GPU.
+        The returned tensors can be passed to the matching solver, which runs completely on the device.
 
     `low_vram`: If `True`, perform the following:
 
@@ -379,12 +229,8 @@ def prepare(N: float,
                     the solvers will then compute neighbor indices on-the-fly for each batch
                     of pixels separately, to save VRAM.
 
-                  - Assemble `A` in batches (over pixels). See the `low_vram_batch_size` parameter.
-
-    `low_vram_batch_size`: If `low_vram=True`, this is the batch size for assembling the system matrix.
-                           Decrease this to trade off speed for lower VRAM usage.
-
-                           If `low_vram=False`, this parameter is ignored.
+    `low_vram_batch_size`: Kept so that calls written for the batched assembly still run; the system matrices
+                           are now assembled per stencil, which needs no batching.
 
     `print_statistics`: If `True`, print on stdout how much memory (usually VRAM) the
                         various tensors used during the preparation process use.
@@ -414,20 +260,24 @@ def prepare(N: float,
     """
     if N < 1:
         raise ValueError(f"Must specify N ≥ 1, got {N}")
+    X = torch.as_tensor(X)
+    Y = torch.as_tensor(Y, device=X.device)
     # The image must be at least [2 * N + 1, 2 * N + 1] pixels, to have at least one pixel in the interior, so that our division into regions is applicable.
     for name, tensor in (("X", X), ("Y", Y)):
-        shape = tf.shape(tensor)
-        if len(shape) != 2:
-            raise ValueError(f"Expected `{name}` to be a rank-2 tensor; got rank {len(shape)}")
-        if not (int(shape[0]) >= 2 * N + 1 and int(shape[1]) >= 2 * N + 1):
-            raise ValueError(f"Expected `{name}` to be at least of size [(2 * N + 1) (2 * N + 1)]; got N = {N} and {shape}")
+        if tensor.ndim != 2:
+            raise ValueError(f"Expected `{name}` to be a rank-2 tensor; got rank {tensor.ndim}")
+        if not (tensor.shape[0] >= 2 * N + 1 and tensor.shape[1] >= 2 * N + 1):
+            raise ValueError(f"Expected `{name}` to be at least of size [(2 * N + 1) (2 * N + 1)]; got N = {N} and {list(tensor.shape)}")
+    if X.shape != Y.shape:
+        raise ValueError(f"Expected `X` and `Y` to have the same shape; got {list(X.shape)} and {list(Y.shape)}")
     if not ((isinstance(p, float) and p >= 1.0) or (isinstance(p, str) and p == "inf")):
         raise ValueError(f"Expected `p` to be either a float >= 1 or the string 'inf'; got {p}")
     if format not in ("A", "LUp"):
         raise ValueError(f"Unknown format '{format}'; known: 'A', 'LUp'.")
+    device = X.device
 
     def intarray(x):
-        return np.array(x, dtype=np.int32)
+        return np.array(x, dtype=np.int64)
 
     # Allow fractional radius, but build box for the next integer size.
     radius = N
@@ -440,25 +290,21 @@ def prepare(N: float,
             return max(abs(iy), abs(ix)) <= radius
     else:  # isinstance(p, float) and p >= 1.0:
         def belongs_to_neighborhood(iy, ix):  # p-norm, general case
-            return (iy**p + ix**p)**(1 / p) <= radius
+            return (abs(iy)**p + abs(ix)**p)**(1 / p) <= radius
 
     # --------------------------------------------------------------------------------
     # Topology-specific stencil assembly
 
-    shape = tf.shape(X)  # assumption: shape(X) == shape(Y) == shape(Z)  (Z not accessible here)
-    npoints = tf.reduce_prod(shape)  # not inside a @tf.function, so this is ok.
+    shape = tuple(X.shape)  # assumption: shape(X) == shape(Y) == shape(Z)  (Z not accessible here)
+    npoints = shape[0] * shape[1]
 
     if print_statistics:
-        print(f"{indent}Data tensor size: {shape.numpy()} ({npoints} pixels)")
-        print(f"{indent}Batch size: {low_vram_batch_size} pixels per batch (⇒ {math.ceil(npoints / low_vram_batch_size)} batches)")
-        if low_vram_batch_size > npoints:
-            print(f"{indent}    Limiting batch size to data size {npoints}.")
-    low_vram_batch_size = min(npoints, low_vram_batch_size)  # can't have a batch larger than there is data
+        print(f"{indent}Data tensor size: {list(shape)} ({npoints} pixels)")
 
     with timer() as tim:
         if print_statistics:
-            print(f"{indent}Assemble stencils for N = {radius:0.3g}, p = {p:0.3g}...")
-        all_multi_to_linear = tf.reshape(tf.range(npoints), shape)  # e.g. [[0, 1, 2], [3, 4, 5], ...]; C storage order assumed
+            print(f"{indent}Assemble stencils for N = {radius:0.3g}, p = {p if p == 'inf' else f'{p:0.3g}'}...")
+        all_multi_to_linear = np.arange(npoints).reshape(shape)  # e.g. [[0, 1, 2], [3, 4, 5], ...]; C storage order assumed
 
         # Adapt the uniform [2 * N + 1, 2 * N + 1] stencil for each pixel, by clipping it into the data region.
         # Note that clipping to the data region is only needed near edges and corners.
@@ -476,178 +322,50 @@ def prepare(N: float,
         #
         # For large stencils (e.g. at `N = 8`, (2 * N + 1)² = 289 points), the indirection saves a lot of VRAM, mainly because
         # we only need to store one copy of the stencil for the interior part, which makes up most of the input image.
-        #
-        # A stencil consists of int32 entries, so *without* indirection, for example for `N = 8`, with naive per-pixel stencils,
-        # the amount of VRAM we would need is 289 * 4 bytes * resolution², which is 303 MB at 512×512, and 1.21 GB at 1024×1024.
-        # *With* indirection, we save the factor of 289, since we need only one int32 per pixel to identify which stencil to use.
-        # Thus 4 bytes * resolution², which is 1.1 MB at 512×512, and 4.2 MB at 1024×1024.
-        #
-        # Of course, we need to store the actual unique stencils, too. But the upper bound for memory use for this is (stencil size) * (n_stencils) * 4 bytes
-        # = (2 * N + 1)² * (1 + 4 * N + 4 * N²) * 4 bytes; actual memory use is less than this due to the clipping to data region. For `N = 8`, this is
-        # 289 * 289 * 4 bytes = 83521 * 4 bytes = 334 kB, so the storage for the unique stencils needs very little memory.
-        stencils = []  # list of lists; we will convert to a ragged tensor at the end
-        point_to_stencil = np.zeros([npoints], dtype=int) - 1  # -1 = uninitialized, to catch bugs
-        stencil_to_points = []
-        def register_stencil(stencil: np.array, for_points: tf.Tensor) -> int:  # set up indirection
+        stencils = []  # list of index-offset arrays, of varying length; padded into one tensor below
+        point_to_stencil = np.zeros([npoints], dtype=np.int64) - 1  # -1 = uninitialized, to catch bugs
+        stencil_first_point = []  # stencil id -> global index of one point that uses it
+        def register_stencil(stencil: np.ndarray, for_points: np.ndarray) -> int:  # set up indirection
             stencils.append(stencil)
             stencil_id = len(stencils) - 1
             point_to_stencil[for_points] = stencil_id
-            stencil_to_points.append(list(for_points.numpy()))  # stencil id -> list of points
+            stencil_first_point.append(int(for_points[0]))
             return stencil_id
 
-        # # Turned out that for this use case, the best acceleration tool is NumPy. See below.
-        # def _belongs(iy, ix):  # p-norm, general case
-        #     x = tf.cast(iy, tf.float32)
-        #     y = tf.cast(ix, tf.float32)
-        #     return tf.less_equal((y**p + x**p)**(1 / p), radius)
-        # @tf.function
-        # def _build_stencil(ystart, ystop, xstart, xstop):
-        #     # # Slower than Python.
-        #     # out = tf.TensorArray(dtype=tf.int32, size=0, dynamic_size=True)
-        #     # j = 0
-        #     # for iy in tf.range(ystart, ystop):
-        #     #     for ix in tf.range(xstart, xstop):
-        #     #         if belongs(iy, ix):
-        #     #             out = out.write(j, tf.stack([iy, ix]))  # multi-index offset
-        #     #             j += 1
-        #     # out = out.stack()
-        #     # return out
-        #     #
-        #     # Still slower than Python.
-        #     iy = tf.range(ystart, ystop)  # [ny]
-        #     ix = tf.range(xstart, xstop)  # [nx]
-        #     X, Y = tf.meshgrid(ix, iy)  # [ny, nx]
-        #     x = tf.reshape(X, [-1])
-        #     y = tf.reshape(Y, [-1])
-        #     mask = tf.where(_belongs(y, x), 1, 0)
-        #     yx = tf.stack([y, x], axis=1)
-        #     return tf.boolean_mask(yx, mask)
-
         # Interior - one stencil for all pixels; this case handles almost all of the image.
-        if print_statistics:
-            print(f"{indent}    Interior (1 stencil)...")
-        interior_multi_to_linear = all_multi_to_linear[N:-N, N:-N]  # take the interior part of the meshgrid
-        interior_idx = tf.reshape(interior_multi_to_linear, [-1])  # [n_interior_points], linear index of each interior pixel (C storage order)
-        # We build just this one stencil manually.
-        # interior_stencil = _build_stencil(ystart=tf.constant(-N), ystop=tf.constant(N + 1), xstart=tf.constant(-N), xstop=tf.constant(N + 1))
+        interior_idx = all_multi_to_linear[N:-N, N:-N].reshape(-1)  # linear index of each interior pixel (C storage order)
         interior_stencil = intarray([[iy, ix] for iy in range(-N, N + 1)
                                               for ix in range(-N, N + 1)
                                               if belongs_to_neighborhood(iy, ix)])  # multi-index offsets
         orig_interior_stencil = interior_stencil  # for returning to caller
         if print_statistics:
-            print(f"{indent}        {len(orig_interior_stencil)} points")
+            print(f"{indent}    Interior (1 stencil, {len(orig_interior_stencil)} points)...")
         interior_stencil = multi_to_linear(interior_stencil, shape=shape)  # corresponding linear index offsets
         register_stencil(interior_stencil, interior_idx)
 
-        # Top edge - one stencil per row (N of them, so typically 8).
-        if print_statistics:
-            print(f"{indent}    Top edge ({N} stencils)...")
-        for row in range(N):
-            top_multi_to_linear = all_multi_to_linear[row, N:-N]
-            top_idx = tf.reshape(top_multi_to_linear, [-1])
-            # top_stencil = _build_stencil(ystart=-row, ystop=tf.constant(N + 1), xstart=tf.constant(-N), xstop=tf.constant(N + 1))
-            # top_stencil = intarray([[iy, ix] for iy in range(-row, N + 1)
-            #                                  for ix in range(-N, N + 1)
-            #                                  if belongs_to_neighborhood(iy, ix)])
-            # top_stencil = multi_to_linear(top_stencil, shape=shape)
-            # The interior stencil already accounts for the desired shape (p-norm `p`). We can just quickly cut it to the data region using NumPy.
-            top_stencil = interior_stencil[orig_interior_stencil[:, 0] >= -row]
-            register_stencil(top_stencil, top_idx)  # each row near the top gets its own stencil
+        # The interior stencil already accounts for the desired shape (p-norm `p`), so each clipped stencil is a cut
+        # of it to the data region.
+        oy, ox = orig_interior_stencil[:, 0], orig_interior_stencil[:, 1]
 
-        # Bottom edge - one stencil per row.
-        if print_statistics:
-            print(f"{indent}    Bottom edge ({N} stencils)...")
-        for row in range(-N, 0):
-            bottom_multi_to_linear = all_multi_to_linear[row, N:-N]
-            bottom_idx = tf.reshape(bottom_multi_to_linear, [-1])
-            # bottom_stencil = _build_stencil(ystart=tf.constant(-N), ystop=-row, xstart=tf.constant(-N), xstop=tf.constant(N + 1))
-            # bottom_stencil = intarray([[iy, ix] for iy in range(-N, -row)
-            #                                     for ix in range(-N, N + 1)
-            #                                     if belongs_to_neighborhood(iy, ix)])
-            # bottom_stencil = multi_to_linear(bottom_stencil, shape=shape)
-            bottom_stencil = interior_stencil[orig_interior_stencil[:, 0] < -row]
-            register_stencil(bottom_stencil, bottom_idx)
+        # Edges - one stencil per row or column (N of them each, so typically 8).
+        for row in range(N):  # top
+            register_stencil(interior_stencil[oy >= -row], all_multi_to_linear[row, N:-N].reshape(-1))
+        for row in range(-N, 0):  # bottom
+            register_stencil(interior_stencil[oy < -row], all_multi_to_linear[row, N:-N].reshape(-1))
+        for col in range(N):  # left
+            register_stencil(interior_stencil[ox >= -col], all_multi_to_linear[N:-N, col].reshape(-1))
+        for col in range(-N, 0):  # right
+            register_stencil(interior_stencil[ox < -col], all_multi_to_linear[N:-N, col].reshape(-1))
 
-        # Left edge - one stencil per column (N of them, so typically 8).
-        if print_statistics:
-            print(f"{indent}    Left edge ({N} stencils)...")
-        for col in range(N):
-            left_multi_to_linear = all_multi_to_linear[N:-N, col]
-            left_idx = tf.reshape(left_multi_to_linear, [-1])
-            # left_stencil = _build_stencil(ystart=tf.constant(-N), ystop=tf.constant(N + 1), xstart=-col, xstop=tf.constant(N + 1))
-            # left_stencil = intarray([[iy, ix] for iy in range(-N, N + 1)
-            #                                   for ix in range(-col, N + 1)
-            #                                   if belongs_to_neighborhood(iy, ix)])
-            # left_stencil = multi_to_linear(left_stencil, shape=shape)
-            left_stencil = interior_stencil[orig_interior_stencil[:, 1] >= -col]
-            register_stencil(left_stencil, left_idx)
-
-        # Right edge - one stencil per column.
-        if print_statistics:
-            print(f"{indent}    Right edge ({N} stencils)...")
-        for col in range(-N, 0):
-            right_multi_to_linear = all_multi_to_linear[N:-N, col]
-            right_idx = tf.reshape(right_multi_to_linear, [-1])
-            # right_stencil = _build_stencil(ystart=tf.constant(-N), ystop=tf.constant(N + 1), xstart=tf.constant(-N), xstop=-col)
-            # right_stencil = intarray([[iy, ix] for iy in range(-N, N + 1)
-            #                                    for ix in range(-N, -col)
-            #                                    if belongs_to_neighborhood(iy, ix)])
-            # right_stencil = multi_to_linear(right_stencil, shape=shape)
-            right_stencil = interior_stencil[orig_interior_stencil[:, 1] < -col]
-            register_stencil(right_stencil, right_idx)
-
-        # Upper left corner - one stencil per pixel (N² of them, so typically 64).
-        if print_statistics:
-            print(f"{indent}    Upper left corner ({N * N} stencils)...")
-        for row in range(N):
-            for col in range(N):
-                this_idx = tf.constant([all_multi_to_linear[row, col].numpy()])  # just one pixel, but for uniform data format, use a rank-1 tensor
-                # this_stencil = _build_stencil(ystart=-row, ystop=tf.constant(N + 1), xstart=-col, xstop=tf.constant(N + 1))
-                # this_stencil = intarray([[iy, ix] for iy in range(-row, N + 1)
-                #                                   for ix in range(-col, N + 1)
-                #                                   if belongs_to_neighborhood(iy, ix)])
-                # this_stencil = multi_to_linear(this_stencil, shape=shape)
-                this_stencil = interior_stencil[(orig_interior_stencil[:, 0] >= -row) * (orig_interior_stencil[:, 1] >= -col)]
-                register_stencil(this_stencil, this_idx)
-
-        # Upper right corner - one stencil per pixel.
-        if print_statistics:
-            print(f"{indent}    Upper right corner ({N * N} stencils)...")
-        for row in range(N):
-            for col in range(-N, 0):
-                this_idx = tf.constant([all_multi_to_linear[row, col].numpy()])
-                # this_stencil = intarray([[iy, ix] for iy in range(-row, N + 1)
-                #                                   for ix in range(-N, -col)
-                #                                   if belongs_to_neighborhood(iy, ix)])
-                # this_stencil = multi_to_linear(this_stencil, shape=shape)
-                this_stencil = interior_stencil[(orig_interior_stencil[:, 0] >= -row) * (orig_interior_stencil[:, 1] < -col)]
-                register_stencil(this_stencil, this_idx)
-
-        # Lower left corner - one stencil per pixel.
-        if print_statistics:
-            print(f"{indent}    Lower left corner ({N * N} stencils)...")
-        for row in range(-N, 0):
-            for col in range(N):
-                this_idx = tf.constant([all_multi_to_linear[row, col].numpy()])
-                # this_stencil = intarray([[iy, ix] for iy in range(-N, -row)
-                #                                   for ix in range(-col, N + 1)
-                #                                   if belongs_to_neighborhood(iy, ix)])
-                # this_stencil = multi_to_linear(this_stencil, shape=shape)
-                this_stencil = interior_stencil[(orig_interior_stencil[:, 0] < -row) * (orig_interior_stencil[:, 1] >= -col)]
-                register_stencil(this_stencil, this_idx)
-
-        # Lower right corner - one stencil per pixel.
-        if print_statistics:
-            print(f"{indent}    Lower right corner ({N * N} stencils)...")
-        for row in range(-N, 0):
-            for col in range(-N, 0):
-                this_idx = tf.constant([all_multi_to_linear[row, col].numpy()])
-                # this_stencil = intarray([[iy, ix] for iy in range(-N, -row)
-                #                                   for ix in range(-N, -col)
-                #                                   if belongs_to_neighborhood(iy, ix)])
-                # this_stencil = multi_to_linear(this_stencil, shape=shape)
-                this_stencil = interior_stencil[(orig_interior_stencil[:, 0] < -row) * (orig_interior_stencil[:, 1] < -col)]
-                register_stencil(this_stencil, this_idx)
+        # Corners - one stencil per pixel (N² of them each, so typically 64).
+        for rows, ymask in ((range(N), lambda row: oy >= -row),
+                            (range(-N, 0), lambda row: oy < -row)):
+            for cols, xmask in ((range(N), lambda col: ox >= -col),
+                                (range(-N, 0), lambda col: ox < -col)):
+                for row in rows:
+                    for col in cols:
+                        register_stencil(interior_stencil[ymask(row) & xmask(col)],
+                                         np.array([all_multi_to_linear[row, col]]))
 
         assert len(stencils) == 1 + 4 * N + 4 * N**2  # interior, edges, corners
         assert not (point_to_stencil == -1).any()  # every pixel of the input image should now have a stencil associated with it
@@ -655,25 +373,27 @@ def prepare(N: float,
         print(f"{indent}    Assembled {len(stencils)} stencils in total.")
         print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
-    # For meshgrid use, we can store stencils as lists of linear index offsets (int32), in a ragged tensor.
-    # Ragged, because points near edges or corners have a clipped stencil with fewer neighbors.
+    # Clipped stencils are shorter than the interior one. To store them all in one tensor, we pad each to the length
+    # of the interior stencil with the offset 0, which points at the pixel itself, and record which entries are padding.
+    # The padding's rows of the coefficient tensor `c` are then zeroed, so that they contribute nothing to `A` or `b`.
     with timer() as tim:
         if print_statistics:
-            print(f"{indent}Convert stencils to tf format...")
-        point_to_stencil = tf.constant(point_to_stencil, dtype=tf.int32)
-        # Speed: in general, when possible, prefer `tf.ragged.stack` with a list of NumPy arrays, instead of using `tf.ragged.constant`; the first is much faster.
-        #  https://github.com/tensorflow/tensorflow/issues/47853
-        # But for some reason, it is faster to create `stencil_to_points` from a list of lists.
-        stencil_to_points = tf.ragged.constant(stencil_to_points, dtype=tf.int32)
-        # `row_splits_dtype=tf.int32` makes accesses 20% slower, better to use `int64`.
-        stencils = tf.ragged.stack(stencils).with_row_splits_dtype(tf.int64)
+            print(f"{indent}Pad stencils to a common length...")
+        K = len(interior_stencil)
+        stencils_padded = np.zeros([len(stencils), K], dtype=np.int64)
+        mask = np.zeros([len(stencils), K], dtype=bool)
+        for s, stencil in enumerate(stencils):
+            stencils_padded[s, :len(stencil)] = stencil
+            mask[s, :len(stencil)] = True
+        stencils = torch.as_tensor(stencils_padded, device=device)
+        mask = torch.as_tensor(mask, device=device)
+        point_to_stencil = torch.as_tensor(point_to_stencil, device=device)
+        stencil_first_point = torch.as_tensor(stencil_first_point, device=device)
         if print_statistics:
             print(f"{indent}    Memory usage:")
             print(f"{indent}        point_to_stencil: {sizeof_tensor(point_to_stencil)}, {point_to_stencil.dtype}")
-            print(f"{indent}        stencil_to_points: {sizeof_tensor(stencil_to_points)}, {stencil_to_points.dtype}")
             print(f"{indent}        stencils: {sizeof_tensor(stencils)}, {stencils.dtype}")
-    if print_statistics:
-        print(f"{indent}    Done in {tim.dt:0.6g}s.")
+            print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     # Build the distance matrices.
     #
@@ -684,243 +404,120 @@ def prepare(N: float,
     #
     # We assume a uniform grid spacing. The choice of `xscale`/`yscale` depends on it, but below, we also do some specializations to a
     # uniform meshgrid that allow us to save gigabytes of VRAM compared to the general case.
-    #
-    # We cast to `float`, so this works also in the case where we get a scalar tensor instead of a bare scalar.
     xscale = float(X[0, 1] - X[0, 0]) * N
     yscale = float(Y[1, 0] - Y[0, 0]) * N
 
-    # --------------------------------------------------------------------------------
-    # General, topology-agnostic assembly
-
-    # Note this routine works just as well for `c` specialized to the uniform meshgrid, and that's how we're using it here - see below.
-    def cnki(dx: tf.Tensor, dy: tf.Tensor) -> tf.Tensor:
-        """Compute the quadratic surrogate fitting coefficient tensor `c[n, k, i]`.
-
-        Input: rank-2 tensors:
-
-          `dx`: signed `x` distance
-          `dy`: signed `y` distance
-
-        where:
-
-          dx[n, k] = signed x distance from point n to point k
-
-        and similarly for `dy`. The indices are:
-
-          `n`: linear index of pixel
-          `k`: linear index (not offset!) of neighbor pixel
-
-        Returns: rank-3 tensor:
-
-          c[n, k, i]
-
-        where `n` and `k` are as above, and:
-
-          `i`: component of surrogate fit `(f, dx, dy, dx2, dxdy, dy2)`
-        """
-        # TODO: The storage dtype of `c` has a minor effect on output accuracy; would be nice to control separately for use cases where best accuracy is needed.
-        if low_vram:
-            # Use half precision relative to the storage dtype of `A` and `b`.
-            if dtype == tf.float64:
-                c_storage_dtype = tf.float32
-            else:
-                c_storage_dtype = tf.float16
-
-            # To save even more VRAM (another 50%, for a total of 75%), downcast the scaled `dx` and `dy`.
-            #
-            # Although this ordering of the operations takes more VRAM than the other possibility (cast first, then scale),
-            # this ordering gives us the best possible accuracy for `dx` and `dy` in the float16 representation.
-            #
-            # Even better (for optimal accuracy of the second-order terms) would be to compute `c` first in float32,
-            # then cast the final result to float16, but that takes even more VRAM. The 6× VRAM cost, compared
-            # to the current approach, is exactly what we are trying to avoid here.
-            #
-            # dx = tf.cast(dx / xscale, tf.float16)  # LHS: offset in scaled space
-            # dy = tf.cast(dy / yscale, tf.float16)
-            # (then fall through)
-
-            # Better for the accuracy of the second-order terms: compute at full precision, then downcast as soon as possible.
-            # Downcast `dx`, `dy` last, because we need them at full precision to compute the second-order terms.
-            # Doesn't seem to affect the accuracy of the result much, though.
-            dx = dx / xscale   # LHS: offset in scaled space
-            dy = dy / yscale
-            dx2 = tf.cast(0.5 * dx**2, c_storage_dtype)
-            dxdy = tf.cast(dx * dy, c_storage_dtype)
-            dx = tf.cast(dx, c_storage_dtype)  # original dx no longer needed, save memory
-            gc.collect()  # Attempt to clean up dangling tensors. Important now that we store `dx` and `dy` in full precision.
-            dy2 = tf.cast(0.5 * dy**2, c_storage_dtype)
-            dy = tf.cast(dy, c_storage_dtype)
-            one = tf.ones_like(dx)  # for the constant term of the fit
-            return tf.stack([one, dx, dy, dx2, dxdy, dy2], axis=-1)
-        else:
-            dx = dx / xscale  # LHS: offset in scaled space
-            dy = dy / yscale
-        one = tf.ones_like(dx)  # for the constant term of the fit
-        return tf.stack([one, dx, dy, 0.5 * dx**2, dx * dy, 0.5 * dy**2], axis=-1)
-
-    # Compute distance of all neighbors (in stencil) for each pixel.
-    #
-    # Our compute dtype is float32, so it makes no sense to keep coordinates in float64, which is the Python/NumPy default.
-    # So cast them to float32 to save VRAM. (Do it first before other operations.)
-    #
-    # This already leads to significant VRAM savings (50%) when computing the coefficient tensor `c`.
-    #
-    with timer() as tim:
-        if print_statistics:
-            print(f"{indent}Index coordinate arrays linearly...")
-        X = tf.reshape(X, [-1])
-        Y = tf.reshape(Y, [-1])
-        if print_statistics:
-            print(f"{indent}    Memory usage:")
-            print(f"{indent}        X: {sizeof_tensor(X)}, {X.dtype}")
-            print(f"{indent}        Y: {sizeof_tensor(Y)}, {Y.dtype}")
-    print(f"{indent}    Done in {tim.dt:0.6g}s.")
-
-    # Linear indices (not offsets!) of neighbors (in stencil) for each pixel; resolution² * (2 * N + 1)² * 4 bytes.
+    # Linear indices (not offsets!) of neighbors (in stencil) for each pixel; resolution² * (2 * N + 1)² * 8 bytes.
     # The first term is the base linear index of each pixel; the second is the linear index offset of each of its neighbors.
     #
     # `neighbors[n, k]` is the global index of neighbor `k` (local index) of pixel `n` (global index).
     #
-    # We really do need this even on a meshgrid, because we need to look up actual neighbor data values when assembling the load vector `b` later.
-    # Placing all the indices in a (ragged) tensor is an easy way to parallelize the lookup.
-    #
-    # At the cost of some compute, we can batch this at assembly time in `_assemble_b`, like we do for lookups of `c`.
-    # If there is VRAM to keep a full copy of this in storage, there's no point in recomputing every time `_assemble_b` is called;
+    # We need this even on a meshgrid, because we need to look up actual neighbor data values when assembling the load
+    # vector `b`. If there is VRAM to keep a full copy, there's no point in recomputing it every time `solve` is called;
     # but if VRAM is low, then it's better to save the memory, and recompute per batch.
     if not low_vram:
         with timer() as tim:
             if print_statistics:
                 print(f"{indent}Compute neighbors for each point...")
-            neighbors = tf.expand_dims(tf.range(npoints), axis=-1) + tf.gather(stencils, point_to_stencil)
+            neighbors = _neighbors(point_to_stencil, stencils, 0, npoints)
             if print_statistics:
                 print(f"{indent}    Memory usage:")
                 print(f"{indent}        neighbors: {sizeof_tensor(neighbors)}, {neighbors.dtype}")  # Spoiler: this tensor is moderately large (can be a few hundred MB).
-        print(f"{indent}    Done in {tim.dt:0.6g}s.")
+                print(f"{indent}    Done in {tim.dt:0.6g}s.")
     else:
         neighbors = None
 
-    # # For general topologies we need `neighbors`, and can use it as follows:
-    # #   `dx[n, k]`: signed x distance of neighbor `k` (local index) from pixel `n` (global index). Similarly for `dy[n, k]`.
-    # dx = tf.gather(X, neighbors) - tf.expand_dims(X, axis=-1)  # `expand_dims` explicitly, to broadcast on the correct axis
-    # dy = tf.gather(Y, neighbors) - tf.expand_dims(Y, axis=-1)
-    #
-    # Specifically on a meshgrid, we can do this instead, and save a couple hundred MB of VRAM:
+    # Specifically on a meshgrid, the signed distances depend only on the stencil, not on the pixel:
     #   `dx[stencil_id, k]`: signed x distance of neighbor `k` (local index) in stencil `stencil_id`. Similarly for `dy[stencil_id, k]`.
+    # This saves a couple hundred MB of VRAM compared to computing them per pixel.
     with timer() as tim:
         if print_statistics:
             print(f"{indent}Compute signed distances in each stencil...")
-        ps = tf.squeeze(tf.gather(stencil_to_points, [0], axis=1), axis=-1)  # for each stencil, the global index of the first point that uses that stencil
-        ps_neighbors = tf.expand_dims(ps, axis=-1) + stencils  # neighbor global indices for each stencil
-        dx = tf.gather(X, ps_neighbors) - tf.expand_dims(tf.gather(X, ps), axis=-1)  # signed x distances in each stencil
-        dy = tf.gather(Y, ps_neighbors) - tf.expand_dims(tf.gather(Y, ps), axis=-1)
+        Xf = X.reshape(-1)
+        Yf = Y.reshape(-1)
+        ps_neighbors = stencil_first_point.unsqueeze(-1) + stencils  # neighbor global indices for each stencil
+        dx = Xf[ps_neighbors] - Xf[stencil_first_point].unsqueeze(-1)  # signed x distances in each stencil
+        dy = Yf[ps_neighbors] - Yf[stencil_first_point].unsqueeze(-1)
         if print_statistics:
             print(f"{indent}    Memory usage:")
             print(f"{indent}        dx: {sizeof_tensor(dx)}, {dx.dtype}")
             print(f"{indent}        dy: {sizeof_tensor(dy)}, {dy.dtype}")
-    print(f"{indent}    Done in {tim.dt:0.6g}s.")
+            print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     # Finally, the surrogate fitting coefficient tensor is the following `c`.
     #
-    # For general topologies, `c` takes a lot of VRAM, even at float16 - easily 1 GB at 256×256, N=20.5, p=2.0.
-    #
     # Specifically on a *uniform* meshgrid, it is enough to store `c[stencil_id, k, i]`, as it only depends on the distances `dx` and `dy`.
-    # This can save a gigabyte of VRAM.
+    # This can save a gigabyte of VRAM, compared to storing it per pixel as general topologies need.
     #
     # Note, however, that we will then have to indirect from pixel global index `n` to `stencil_id` when assembling the equations.
     with timer() as tim:
         if print_statistics:
             print(f"{indent}Assemble coefficient tensor...")
-        c = cnki(dx, dy)
+        c = _cnki(dx / xscale, dy / yscale, mask,  # LHS: offsets in scaled space
+                  storage_dtype=_half_precision(dtype) if low_vram else dtype)
         del dx
         del dy
-        gc.collect()  # Attempt to clean up dangling tensors. Important now that we store `dx` and `dy` in full precision.
+        gc.collect()
 
         # Scaling factors to undo the derivative scaling,  d/dx' → d/dx.  `solve` needs this to postprocess its results.
-        scale = tf.constant([1.0, xscale, yscale, xscale**2, xscale * yscale, yscale**2], dtype=dtype)
-        # scale = tf.expand_dims(scale, axis=-1)  # for broadcasting; solution shape from `tf.linalg.solve` is [nrows, npoints]
+        scale = torch.tensor([1.0, xscale, yscale, xscale**2, xscale * yscale, yscale**2], dtype=dtype, device=device)
 
         if print_statistics:
             print(f"{indent}    Memory usage:")
-            print(f"{indent}        c: {sizeof_tensor(c)}, {c.dtype}")  # Spoiler: this tensor is huge (1 GB) in general case, small (~20 MB) in the uniform meshgrid case.
+            print(f"{indent}        c: {sizeof_tensor(c)}, {c.dtype}")  # Spoiler: small (~20 MB) in the uniform meshgrid case.
             print(f"{indent}        scale: {sizeof_tensor(scale)}, {scale.dtype}")
-    print(f"{indent}    Done in {tim.dt:0.6g}s.")
-
-    # # DEBUG: If the x and y scalings work, the range of values in `c` should be approximately [0, 1].
-    # absc = tf.abs(c)
-    # print(f"c[n, k, i] ∈ [{tf.reduce_min(absc):0.6g}, {tf.reduce_max(absc):0.6g}]")
+            print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     # The `A` matrices can be preassembled. They must be stored per-pixel (for easy use with linear system solver), but the size is only 6×6,
     # so at float32, we need 36 * 4 bytes * resolution² = 144 * resolution², which is only 38 MB at 512×512, and at 1024×1024, only 151 MB.
     with timer() as tim:
         if print_statistics:
-            print(f"{indent}Assemble system matrix ({tf.shape(c)[0]} instances)...")  # (there are #stencils instances)
-        assembled = _assemble_a(c, point_to_stencil, dtype, format, low_vram, low_vram_batch_size)
-        if format == "A":
-            A = assembled
-            if print_statistics:
-                print(f"{indent}    Memory usage:")
-                print(f"{indent}        A: {sizeof_tensor(A)}, {A.dtype}")
-        else:  # format == "LUp":
-            LU, perm = assembled
-            if print_statistics:
-                print(f"{indent}    Memory usage:")
-                print(f"{indent}        LU: {sizeof_tensor(LU)}, {LU.dtype}")
-                print(f"{indent}        perm: {sizeof_tensor(perm)}, {perm.dtype}")
-    print(f"{indent}    Done in {tim.dt:0.6g}s.")
+            print(f"{indent}Assemble system matrix ({c.shape[0]} instances)...")  # (there are #stencils instances)
+        assembled = _assemble_a(c, point_to_stencil, dtype, format)
+        if print_statistics:
+            print(f"{indent}    Memory usage:")
+            if format == "A":
+                print(f"{indent}        A: {sizeof_tensor(assembled)}, {assembled.dtype}")
+            else:
+                print(f"{indent}        LU: {sizeof_tensor(assembled[0])}, {assembled[0].dtype}")
+                print(f"{indent}        pivots: {sizeof_tensor(assembled[1])}, {assembled[1].dtype}")
+            print(f"{indent}    Done in {tim.dt:0.6g}s.")
 
     if format == "A":
-        return (A, c, scale, point_to_stencil, stencils, neighbors), orig_interior_stencil
-    return (LU, perm, c, scale, point_to_stencil, stencils, neighbors), orig_interior_stencil
+        return (assembled, c, scale, point_to_stencil, stencils, neighbors), orig_interior_stencil
+    LU, pivots = assembled
+    return (LU, pivots, c, scale, point_to_stencil, stencils, neighbors), orig_interior_stencil
 
 
-# Trying to run `solve` at float16 precision on TF 2.12 gives the error:
-#
-# tensorflow.python.framework.errors_impl.InvalidArgumentError: No OpKernel was registered to support Op 'MatrixSolve' used by {{node MatrixSolve}} with these attrs: [T=DT_HALF, adjoint=false]
-# Registered devices: [CPU, GPU]
-# Registered kernels:
-#   device='XLA_CPU_JIT'; T in [DT_FLOAT, DT_DOUBLE, DT_HALF]
-#   device='XLA_GPU_JIT'; T in [DT_FLOAT, DT_DOUBLE, DT_HALF]
-#   device='GPU'; T in [DT_COMPLEX128]
-#   device='GPU'; T in [DT_COMPLEX64]
-#   device='GPU'; T in [DT_DOUBLE]
-#   device='GPU'; T in [DT_FLOAT]
-#   device='CPU'; T in [DT_COMPLEX128]
-#   device='CPU'; T in [DT_COMPLEX64]
-#   device='CPU'; T in [DT_DOUBLE]
-#   device='CPU'; T in [DT_FLOAT]
-#
-# 	 [[MatrixSolve]] [Op:__inference_solve_9642]
-#
-# This seems to suggest that as of TF 2.12, the XLA JIT would give us float16 precision for `tf.linalg.solve`.
-# Alas, we can't JIT compile our `solve`, because `RaggedRange` is not supported by XLA, so assembling `b` fails.
-# @tf.function(jit_compile=True)  # https://www.tensorflow.org/xla/tutorials/jit_compile
-#
-# If we split the `tf.linalg.solve` into a separate JIT-compiled wrapper function, we then get the error
-# "Invalid type for triangular solve 10". The only match is `triangular_solve_thunk.cc`, one online copy here:
-#   https://www.androidos.net.cn/android/10.0.0_r6/xref/external/tensorflow/tensorflow/compiler/xla/service/gpu/triangular_solve_thunk.cc
-#
-# which seems to suggest that at least some versions of TF actually only support float32 and above in
-# `tf.linalg.solve`, although the previous error message (upon running without JIT compilation) suggests
-# otherwise. Perhaps it actually means that the *XLA compiler* can try to compile this operation for float16,
-# but this does not guarantee that a kernel exists.
-#
-# Fortunately, a simple linear equation system solver based on the LU decomposition and two triangular solves
-# isn't that complicated. See `xgesv.py`. This gives us a solver that can run also at float16, see `solve_lu`.
-#
-# However, upon testing this, it turned out that float32 isn't the speed bottleneck here, and the accuracy
-# of float16 isn't really enough for this use case. If you want to see for yourself, the experiment is
-# preserved as `solve_lu_custom`.
+def _cnki(dx: torch.Tensor, dy: torch.Tensor, mask: torch.Tensor, *, storage_dtype: torch.dtype) -> torch.Tensor:
+    """[internal helper] Compute the quadratic surrogate fitting coefficient tensor `c[s, k, i]`.
 
-# NOTE: When debugging, be sure to disable the `@tf.function` also for the `solve` (or `solve_lu`, ...) routine that you're using.
-#       Otherwise, we will already be in graph mode when `_assemble_b` is called.
-@tf.function
-def _assemble_b(c: tf.Tensor,
-                point_to_stencil: tf.Tensor,
-                stencils: tf.RaggedTensor,
-                neighbors: typing.Optional[tf.RaggedTensor],
-                z: tf.Tensor,
+    `dx`, `dy`: rank-2 tensors, `[#stencils, #k]`: signed x and y distance, in scaled space, from the center of
+                stencil `s` to its neighbor `k`.
+    `mask`: rank-2 bool tensor, `[#stencils, #k]`: `False` for padding entries, whose rows of `c` are zeroed.
+    `storage_dtype`: dtype of the result. The terms are computed at the precision of `dx` and `dy`, and only then
+                     cast, which is better for the accuracy of the second-order terms.
+
+    Returns: rank-3 tensor `c[s, k, i]`, where `i` is the component of the surrogate fit `(f, dx, dy, dx2, dxdy, dy2)`.
+    """
+    c = torch.stack([torch.ones_like(dx), dx, dy, 0.5 * dx**2, dx * dy, 0.5 * dy**2], dim=-1)
+    c = c * mask.unsqueeze(-1).to(c.dtype)
+    return c.to(storage_dtype)
+
+
+def _neighbors(point_to_stencil: torch.Tensor, stencils: torch.Tensor, start: int, stop: int) -> torch.Tensor:
+    """[internal helper] Global indices of the stencil neighbors of pixels `start ... stop - 1`: `[#batch, #k]`."""
+    idx = torch.arange(start, stop, device=stencils.device)
+    return idx.unsqueeze(-1) + stencils[point_to_stencil[start:stop]]
+
+
+def _assemble_b(c: torch.Tensor,
+                point_to_stencil: torch.Tensor,
+                stencils: torch.Tensor,
+                neighbors: typing.Optional[torch.Tensor],
+                z: torch.Tensor,
                 low_vram: bool,
-                low_vram_batch_size: int) -> tf.Tensor:
+                low_vram_batch_size: int) -> torch.Tensor:
     """[internal helper] Assemble the load vector.
 
     The formula is::
@@ -934,104 +531,64 @@ def _assemble_b(c: tf.Tensor,
          `solve` does this reshaping automatically, so this is mainly important for
          debugging and unit-testing of `_assemble_b` itself.
 
-    Returns a `tf.Tensor` of shape [npoints, 6], containing the pixelwise loads.
+    Returns a tensor of shape [npoints, 6], containing the pixelwise loads.
     """
-    # Ensure numeric value even for symbolic tensor input - we may be called from inside a `@tf.function`.
-    npoints = tf.get_static_value(tf.shape(z), partial=True)[0]  # NOTE: Reshaped, linearly indexed `z`.
-    low_vram_batch_size = min(npoints, low_vram_batch_size)  # can't have a batch larger than there is data
-
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (6 for quadratic in 2D)
-
-    # Name: `z[g(n, k)]` is the data value `z` at neighbor `k` (local numbering) of pixel `n` (global numbering),
-    # where the `g` denotes local-to-global pixel index conversion.
-    #
-    # Save some VRAM (< 100 MB) by letting `neighbors_batch` fall out of scope as soon as it's no longer needed.
-    @tf.function  # we're already inside a `@tf.function`, so this is just to document intent.
-    def _get_zgnk(start: tf.Tensor, stop: tf.Tensor) -> tf.Tensor:  # `start` and `stop` are wrapped scalars
-        # The first term is the base linear index of each pixel; the second is the linear index offset of each of its neighbors.
-        neighbors_batch = tf.expand_dims(tf.range(start, stop), axis=-1) + tf.gather(stencils, point_to_stencil[start:stop])  # [#batch, #k], ragged in k
-        zgnk_batch = tf.gather(z, neighbors_batch, name="gather_neighbors")  # [#n] -> [#batch, #k], ragged in k
-        return zgnk_batch
-
-    @tf.function
-    def _assemble_bi(i: tf.Tensor,  # wrapped scalar
-                     c_expanded: tf.Tensor,
-                     zgnk: tf.Tensor) -> tf.Tensor:
-        # We upcast after slicing to save VRAM.
-        # TODO: We use float64 for assembling `A`, but `b` is assembled in the storage/compute dtype of the data `z`.
-        # TODO: Should we change this? Probably not: needs more VRAM; slower; and this runs at each solve, not just once at startup.
-        ci = tf.cast(c_expanded[:, :, i], zgnk.dtype, name="cast_ci_to_compute")  # -> [#batch, #k] (batched) or [#n, #k] (not batched)
-        bi = tf.reduce_sum(zgnk * ci, axis=1, name="assemble_bi")  # [#batch, #k] -> [#batch] (batched) or [#n, #k] -> [#n] (not batched)
-        return bi
+    npoints = z.shape[0]
+    # `b` is assembled in the dtype of the data `z`, though `A` is assembled in float64: this runs at each solve, not
+    # just once at preparation, so the extra VRAM and time would be paid every time.
+    def assemble(start: int, stop: int, neighbors_batch: torch.Tensor) -> torch.Tensor:
+        zgnk = z[neighbors_batch]  # [#batch, #k]: data value at neighbor `k` (local numbering) of pixel `n` (global numbering)
+        cb = c[point_to_stencil[start:stop]].to(z.dtype)  # [#stencils, #k, #rows] -> [#batch, #k, #rows]
+        return torch.einsum("nk,nki->ni", zgnk, cb)  # -> [#batch, #rows]
 
     if not low_vram:  # `neighbors` is precomputed. No batching.
         assert neighbors is not None
-        # The `RaggedSplitsToSegmentIds`, used internally by TF inside the `reduce_sum` costs a lot of VRAM, since it indexes using `int64`,
-        # and we're handling a lot of tensor elements here. E.g. at 256×256, #n = 65536, and with N=13, p=2.0, #k ~ 500, we have about 30M points;
-        # so with an int64 for each, we're talking ~300 MB just for the indexing. When the chosen settings are already pushing against the VRAM limit,
-        # this is the straw that breaks the camel's back.
-        #
-        # When enough VRAM is available, this is the simplest way to do the assembly.
-        #
-        # We need to be slightly careful with loops, to avoid unrolling them in the graph (which slows down tracing, so program startup;
-        # and makes the graph much larger than it needs to be). The computations are rather data-heavy, so unrolling shouldn't give much
-        # of a performance boost anyway.
-        # https://www.tensorflow.org/guide/function#loops
-        # https://www.tensorflow.org/guide/function#accumulating_values_in_a_loop
-        rows = tf.TensorArray(z.dtype, size=nrows)
-        zgnk = tf.gather(z, neighbors, name="gather_neighbors")  # -> [#n, #k], ragged in k
-        c_expanded = tf.gather(c, point_to_stencil, axis=0, name="expand_c")  # [#nstencils, #k, #rows] -> [#n, #k, #rows]; this can take GBs of VRAM!
-        for i in tf.range(nrows):
-            bi = _assemble_bi(i, c_expanded, zgnk)  # -> [#n]
-            rows = rows.write(i, tf.cast(bi, z.dtype, name="cast_to_storage"))
-        rows = rows.stack()  # -> [#rows, #n]
-        b = tf.transpose(rows, [1, 0])  # -> [#n, #rows]
-    else:  # `neighbors is None`, to be computed on-the-fly. Batched assembly.
-        assert neighbors is None
-        # In low VRAM mode, we assemble `b` in batches (over the pixels).
-        n_batches = math.ceil(npoints / low_vram_batch_size)
-        batches = [[j, j * low_vram_batch_size, (j + 1) * low_vram_batch_size] for j in range(n_batches)]  # [[batch_index, start, stop], ...]
-        batches[-1][-1] = npoints  # Set the final `stop` value to include all remaining tensor elements in the final batch.
-        batches = tf.constant(batches)  # important: convert batch metadata to `tf.Tensor`...
-        rows_by_batch = tf.TensorArray(z.dtype, size=n_batches)
-        for batch_metadata in batches:  # ...so that TF can compile this `for element in tensor` into a loop node in the graph, avoiding unrolling.
-            # Must unpack metadata manually, since iterating over a symbolic `tf.Tensor` is not allowed.
-            batch_index = batch_metadata[0]
-            start = batch_metadata[1]
-            stop = batch_metadata[2]
-            zgnk_batch = _get_zgnk(start, stop)
-            c_batch_expanded = tf.gather(c, point_to_stencil[start:stop], axis=0, name="expand_c")  # [#nstencils, #k, #rows] -> [#batch, #k, #rows]
-            rows = tf.TensorArray(z.dtype, size=nrows)
-            for i in tf.range(nrows):
-                bi_batch = _assemble_bi(i, c_batch_expanded, zgnk_batch)  # -> [#batch]
-                rows = rows.write(i, tf.cast(bi_batch, z.dtype, name="cast_to_storage"))
-            rows = rows.stack()  # [#rows, #batch]
-            rows_by_batch = rows_by_batch.write(batch_index, rows)
-        rows_by_batch = rows_by_batch.stack()  # [#batches, #rows, #batch]
-        rows_by_batch = tf.transpose(rows_by_batch, [0, 2, 1])  # -> [#batches, #batch, #rows]
-        b = tf.reshape(rows_by_batch, shape=[n_batches * low_vram_batch_size, nrows])  # unsplit -> [#n, #rows]
-    return b
+        return assemble(0, npoints, neighbors)
+    # In low VRAM mode, we assemble `b` in batches (over the pixels), computing `neighbors` on the fly.
+    assert neighbors is None
+    batch_size = min(npoints, low_vram_batch_size)
+    return torch.cat([assemble(start, min(start + batch_size, npoints),
+                               _neighbors(point_to_stencil, stencils, start, min(start + batch_size, npoints)))
+                      for start in range(0, npoints, batch_size)])
 
-@tf.function
-def solve(a: tf.Tensor,
-          c: tf.Tensor,
-          scale: tf.Tensor,
-          point_to_stencil: tf.Tensor,
-          stencils: tf.RaggedTensor,
-          neighbors: typing.Optional[tf.RaggedTensor],
-          z: tf.Tensor,
+
+def _normalize(z: torch.Tensor, dtype: torch.dtype) -> typing.Tuple[torch.Tensor, torch.Tensor]:
+    """[internal helper] Cast `z` to `dtype`, linearize it, and scale it into [-1, 1].
+
+    Returns `(z, zmax)`. All-zero data is left as is, with `zmax = 1`, where dividing by its zero maximum would
+    have made every result NaN.
+    """
+    z = z.to(dtype).reshape(-1)
+    zmax = torch.max(torch.abs(z))
+    zmax = torch.where(zmax > 0, zmax, torch.ones_like(zmax))
+    return z / zmax, zmax
+
+def _postprocess(sol: torch.Tensor, scale: torch.Tensor, zmax: torch.Tensor, shape: typing.Sequence[int]) -> torch.Tensor:
+    """[internal helper] Undo the scalings of `prepare` and `_normalize`; reshape `[#n, #rows]` to `[#rows, ny, nx]`."""
+    sol = sol / scale  # return derivatives from scaled x, y (as set up by `prepare`) to raw x, y
+    sol = zmax * sol  # return from scaled z to raw z
+    return sol.T.reshape(sol.shape[1], shape[0], shape[1])
+
+
+def solve(a: torch.Tensor,
+          c: torch.Tensor,
+          scale: torch.Tensor,
+          point_to_stencil: torch.Tensor,
+          stencils: torch.Tensor,
+          neighbors: typing.Optional[torch.Tensor],
+          z: typing.Union[np.ndarray, torch.Tensor],
           low_vram: bool = True,
-          low_vram_batch_size: int = 8192) -> tf.Tensor:
+          low_vram_batch_size: int = 8192) -> torch.Tensor:
     """[kernel] Assemble and solve system that was prepared using `prepare`.
 
     Each pixel is associated with a local quadratic model (in an overlapping patch of pixels).
 
-    This uses `tf.linalg.solve`, and is the recommended algorithm.
+    This uses `torch.linalg.solve`, and is the recommended algorithm.
 
-    `a`, `c`, `scale`, `neighbors`: Outputs from `prepare` with `format="A"`, which see.
+    `a`, `c`, `scale`, `point_to_stencil`, `stencils`, `neighbors`: Outputs from `prepare` with `format="A"`, which see.
     `z`: function value data in 2D meshgrid format.
 
-         For computations, `z` is automatically cast into the proper dtype.
+         For computations, `z` is automatically cast into the proper dtype, and moved to the device of `a`.
 
     `low_vram`: If `True`, attempt to save VRAM by batching the load vector assembly process
                 over the pixels.
@@ -1041,1047 +598,146 @@ def solve(a: tf.Tensor,
 
                            If `low_vram=False`, this parameter is ignored.
 
-    This function runs completely on the GPU, and is differentiable w.r.t. `z`, so it can be used
+    This function runs completely on the device of its inputs, and is differentiable w.r.t. `z`, so it can be used
     e.g. inside a loss function for a neural network that predicts `z` (if such a loss function
     happens to need the spatial derivatives of `z`, as estimated from image data).
 
     Return value is a rank-3 tensor of shape `[channels, ny, nx]`, where `channels` are
     f, dx, dy, dx2, dxdy, dy2, in that order.
     """
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (6 for quadratic in 2D)
-    shape = tf.shape(z)
-    z = tf.cast(z, a.dtype)
-    z = tf.reshape(z, [-1])
-
-    zmax = tf.reduce_max(tf.abs(z), name="find_zmax")
-    z = z / zmax  # -> [-1, 1]
-
+    z = torch.as_tensor(z, device=a.device)
+    shape = z.shape
+    z, zmax = _normalize(z, a.dtype)
     b = _assemble_b(c, point_to_stencil, stencils, neighbors, z, low_vram, low_vram_batch_size)  # -> [#n, #rows]
+    sol = torch.linalg.solve(a, b)  # -> [#n, #rows]  (one RHS for each LHS matrix)
+    return _postprocess(sol, scale, zmax, shape)
 
-    b = tf.expand_dims(b, axis=-1)  # -> [#n, #rows, 1]  (in this variant of the algorithm, we have just one RHS for each LHS matrix)
-    sol = tf.linalg.solve(a, b, name="solve_system")  # -> [#n, #rows, 1]
-    # print(tf.shape(sol))  # [#n, #rows, 1]
-    # print(tf.math.reduce_max(abs(tf.matmul(a, sol) - b)))  # DEBUG: yes, the solutions are correct.
-    sol = tf.squeeze(sol, axis=-1)  # -> [#n, #rows]
 
-    sol = sol / scale  # return derivatives from scaled x, y (as set up by `prepare`) to raw x, y
-    sol = zmax * sol  # return from scaled z to raw z
-
-    sol = tf.transpose(sol, [1, 0])  # -> [#rows, #n]
-    return tf.reshape(sol, (nrows, int(shape[0]), int(shape[1])))  # -> [#rows, ny, nx]
-
-@tf.function
-def solve_lu(lu: tf.Tensor,
-             p: tf.Tensor,
-             c: tf.Tensor,
-             scale: tf.Tensor,
-             point_to_stencil: tf.Tensor,
-             stencils: tf.RaggedTensor,
-             neighbors: typing.Optional[tf.RaggedTensor],
-             z: tf.Tensor,
+def solve_lu(lu: torch.Tensor,
+             pivots: torch.Tensor,
+             c: torch.Tensor,
+             scale: torch.Tensor,
+             point_to_stencil: torch.Tensor,
+             stencils: torch.Tensor,
+             neighbors: typing.Optional[torch.Tensor],
+             z: typing.Union[np.ndarray, torch.Tensor],
              low_vram: bool = True,
-             low_vram_batch_size: int = 8192) -> tf.Tensor:
+             low_vram_batch_size: int = 8192) -> torch.Tensor:
     """[kernel] Assemble and solve system that was prepared using `prepare`.
 
-    Each pixel is associated with a local quadratic model (in an overlapping patch of pixels).
+    Like `solve`, which see, but with the LU decompositions precomputed by `prepare`, using `torch.linalg.lu_solve`.
 
-    This uses a TensorFlow's LU solver kernel.
-
-    `lu`, `p`, `c`, `scale`, `neighbors`: Outputs from `prepare` with `format="LUp"`, which see.
-    `z`: function value data in 2D meshgrid format.
-
-         For computations, `z` is automatically cast into the proper dtype.
-
-    `low_vram`: If `True`, attempt to save VRAM by batching the load vector assembly process
-                over the pixels.
-
-    `low_vram_batch_size`: If `low_vram=True`, this is the batch size for assembling the load vector.
-                           Decrease this to trade off speed for lower VRAM usage.
-
-                           If `low_vram=False`, this parameter is ignored.
-
-    This function runs completely on the GPU, and is differentiable w.r.t. `z`, so it can be used
-    e.g. inside a loss function for a neural network that predicts `z` (if such a loss function
-    happens to need the spatial derivatives of `z`, as estimated from image data).
-
-    Return value is a rank-3 tensor of shape `[channels, ny, nx]`, where `channels` are
-    f, dx, dy, dx2, dxdy, dy2, in that order.
+    `lu`, `pivots`, `c`, `scale`, `point_to_stencil`, `stencils`, `neighbors`: Outputs from `prepare` with
+    `format="LUp"`, which see.
     """
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (6 for quadratic in 2D)
-    shape = tf.shape(z)
-    z = tf.cast(z, lu.dtype)
-    z = tf.reshape(z, [-1])
-
-    zmax = tf.reduce_max(tf.abs(z), name="find_zmax")
-    z = z / zmax  # -> [-1, 1]
-
+    z = torch.as_tensor(z, device=lu.device)
+    shape = z.shape
+    z, zmax = _normalize(z, lu.dtype)
     b = _assemble_b(c, point_to_stencil, stencils, neighbors, z, low_vram, low_vram_batch_size)  # -> [#n, #rows]
+    sol = torch.linalg.lu_solve(lu, pivots, b.unsqueeze(-1)).squeeze(-1)  # [#n, #rows, 1] -> [#n, #rows]
+    return _postprocess(sol, scale, zmax, shape)
 
-    b = tf.expand_dims(b, axis=-1)  # -> [#n, #rows, 1]  (in this variant of the algorithm, we have just one RHS for each LHS matrix)
-    sol = tf.linalg.lu_solve(lu, p, b, name="solve_system_lu")  # [#n, #rows, 1]
-    sol = tf.squeeze(sol, axis=-1)  # -> [#n, #rows]
 
-    sol = sol / scale  # return derivatives from scaled x, y (as set up by `prepare`) to raw x, y
-    sol = zmax * sol  # return from scaled z to raw z
-
-    sol = tf.transpose(sol, [1, 0])  # -> [#rows, #n]
-    return tf.reshape(sol, (nrows, int(shape[0]), int(shape[1])))  # -> [#rows, ny, nx]
-
-def solve_lu_custom(lu: tf.Tensor,
-                    p: tf.Tensor,
-                    c: tf.Tensor,
-                    scale: tf.Tensor,
-                    point_to_stencil: tf.Tensor,
-                    stencils: tf.RaggedTensor,
-                    neighbors: typing.Optional[tf.RaggedTensor],
-                    z: tf.Tensor,
+def solve_lu_custom(lu: torch.Tensor,
+                    pivots: torch.Tensor,
+                    c: torch.Tensor,
+                    scale: torch.Tensor,
+                    point_to_stencil: torch.Tensor,
+                    stencils: torch.Tensor,
+                    neighbors: typing.Optional[torch.Tensor],
+                    z: typing.Union[np.ndarray, torch.Tensor],
                     low_vram: bool = True,
-                    low_vram_batch_size: int = 8192) -> tf.Tensor:
+                    low_vram_batch_size: int = 8192) -> torch.Tensor:
     """[kernel] Assemble and solve system that was prepared using `prepare`.
 
-    Each pixel is associated with a local quadratic model (in an overlapping patch of pixels).
+    Like `solve_lu`, which see, but using the custom LU solver kernel of `xgesv`, which can run also at float16
+    and bfloat16, for which PyTorch has no LU kernel. Generally that is not very useful: this problem tends to
+    need float32 for acceptable accuracy.
 
-    This uses a custom LU solver kernel, which can run also at float16 (although generally,
-    that is not very useful; this problem tends to need float32 for acceptable accuracy).
-
-    `lu`, `p`, `c`, `scale`, `neighbors`: Outputs from `prepare` with `format="LUp"`, which see.
-    `z`: function value data in 2D meshgrid format.
-
-         For computations, `z` is automatically cast into the proper dtype.
-
-    `low_vram`: If `True`, attempt to save VRAM by batching the load vector assembly process
-                over the pixels.
-
-    `low_vram_batch_size`: If `low_vram=True`, this is the batch size for assembling the load vector.
-                           Decrease this to trade off speed for lower VRAM usage.
-
-                           If `low_vram=False`, this parameter is ignored.
-
-    This function runs completely on the GPU, and is differentiable w.r.t. `z`, so it can be used
-    e.g. inside a loss function for a neural network that predicts `z` (if such a loss function
-    happens to need the spatial derivatives of `z`, as estimated from image data).
-
-    Return value is a rank-3 tensor of shape `[channels, ny, nx]`, where `channels` are
-    f, dx, dy, dx2, dxdy, dy2, in that order.
+    `lu`, `pivots`, `c`, `scale`, `point_to_stencil`, `stencils`, `neighbors`: Outputs from `prepare` with
+    `format="LUp"`, which see. To run at float16, cast `lu`, `c` and `scale` to float16.
     """
-    shape = tf.shape(lu)
-    batch = int(shape[0])
-    n = int(shape[1])
-    x = tf.Variable(tf.zeros([batch, n], dtype=lu.dtype), name="x")  # cannot be allocated inside @tf.function
-    return _solve_lu_custom_kernel(lu, p, c, scale, point_to_stencil, stencils, neighbors, z, low_vram, low_vram_batch_size, x)
-
-@tf.function
-def _solve_lu_custom_kernel(lu: tf.Tensor,
-                            p: tf.Tensor,
-                            c: tf.Tensor,
-                            scale: tf.Tensor,
-                            point_to_stencil: tf.Tensor,
-                            stencils: tf.RaggedTensor,
-                            neighbors: typing.Optional[tf.RaggedTensor],
-                            z: tf.Tensor,
-                            low_vram: bool,
-                            low_vram_batch_size: int,
-                            x: tf.Variable) -> tf.Tensor:
-    """[internal helper] The actual computational kernel for `solve_lu_custom`.
-
-    `lu`, `p`, `c`, `scale`, `neighbors`, `z`: passed through from API wrapper `solve_lu`.
-    `x`: work space variable, [batch, n]. Will be written to.
-
-    Return value is a rank-3 tensor of shape `[channels, ny, nx]`, where `channels` are
-    f, dx, dy, dx2, dxdy, dy2, in that order.
-    """
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (6 for quadratic in 2D)
-    shape = tf.shape(z)
-    z = tf.cast(z, lu.dtype)
-    z = tf.reshape(z, [-1])
-
-    zmax = tf.reduce_max(tf.abs(z), name="find_zmax")
-    z = z / zmax  # -> [-1, 1]
-
+    z = torch.as_tensor(z, device=lu.device)
+    shape = z.shape
+    z, zmax = _normalize(z, lu.dtype)
     b = _assemble_b(c, point_to_stencil, stencils, neighbors, z, low_vram, low_vram_batch_size)  # -> [#n, #rows]
-
-    # We must call the kernel directly, because we are inside @tf.function;
-    # the API wrapper would try to allocate its own `x`, which we can't do here.
-    lusolve(lu, p, b, x)  # our custom kernel, writes solution into `x`
-    sol = x
-
-    sol = sol / scale  # return derivatives from scaled x, y (as set up by `prepare`) to raw x, y
-    sol = zmax * sol  # return from scaled z to raw z
-
-    sol = tf.transpose(sol, [1, 0])  # -> [#rows, #n]
-    return tf.reshape(sol, (nrows, int(shape[0]), int(shape[1])))  # -> [#rows, ny, nx]
+    sol = lusolve(lu, permutation_from_pivots(pivots), b)  # -> [#n, #rows]
+    return _postprocess(sol, scale, zmax, shape)
 
 
-# ----------------------------------------------------------------------------------------
-# !!! Everything below this point is DEPRECATED, and preserved for documentation only. !!!
-# ----------------------------------------------------------------------------------------
+def _correlate_valid(z: torch.Tensor, kernels: torch.Tensor) -> torch.Tensor:
+    """[internal helper] Correlate `z` [ny, nx] with each of `kernels` [C, k, k]; only the valid part: [C, ny - k + 1, nx - k + 1].
 
-# --------------------------------------------------------------------------------
-# Basic API. Slower, not as accurate in corners.
-#
-# See `wlsqm.pdf` in the `python-wlsqm` docs for details on the algorithm.
-
-# helper function
-def make_interior_stencil(N: int) -> np.array:
-    """Return an array of integer offset pairs for a square-shaped stencil of N×N points.
-
-    `N`: neighborhood size parameter (how many grid spacings on each axis)
-
-    Return value is a rank-2 np-array of shape [n_neighbors, 2].
+    By FFT, so the cost does not grow with the kernel size.
     """
-    if N is None or N < 1:
-        raise ValueError(f"Must specify N ≥ 1, got {N}")
-    neighbors = [[iy, ix] for iy in range(-N, N + 1)
-                          for ix in range(-N, N + 1)]  # if not (iy == 0 and ix == 0) ...but including the center point does no harm.
-    neighbors = np.array(neighbors, dtype=int)
-    return neighbors
+    # Not `conv2d`: the derivative kernels sum to zero, so their result is a cancellation, and in float32 on an
+    # NVIDIA GPU cuDNN runs a convolution in TF32 by default, with a 10-bit mantissa. Measured at 512², N = 8.5: an
+    # interior error of 0.25 in the second derivatives, against 3e-4 without TF32. In float64, cuDNN took 12-45 ms
+    # on a laptop 4090 where this takes 1-4 ms.
+    #
+    # Correlation is convolution with the flipped kernel. The FFT convolution is circular, which corrupts only the
+    # first `k - 1` rows and columns of the full result, and those are exactly the ones outside the valid part.
+    ny, nx = z.shape
+    k = kernels.shape[-1]
+    full = torch.fft.irfft2(torch.fft.rfft2(z) * torch.fft.rfft2(kernels.flip(-1, -2), s=(ny, nx)), s=(ny, nx))
+    return full[:, k - 1:, k - 1:]
 
 
-def differentiate(N: typing.Optional[int],
-                  X: typing.Union[np.array, tf.Tensor],
-                  Y: typing.Union[np.array, tf.Tensor],
-                  Z: typing.Union[np.array, tf.Tensor],
-                  *,
-                  padding: str,
-                  stencil: np.array = None) -> tf.Tensor:
-    """[kernel] Fit a 2nd order surrogate polynomial to data values on a meshgrid, to estimate derivatives.
+def solve_fast(a: torch.Tensor,
+               c: torch.Tensor,
+               scale: torch.Tensor,
+               point_to_stencil: torch.Tensor,
+               stencils: torch.Tensor,
+               neighbors: typing.Optional[torch.Tensor],
+               z: typing.Union[np.ndarray, torch.Tensor],
+               low_vram: bool = True,
+               low_vram_batch_size: int = 8192) -> torch.Tensor:
+    """[kernel] Like `solve`, which see, but computing the interior of the image by convolution.
 
-    Each pixel is associated with a local quadratic model (in an overlapping patch of pixels).
+    Takes the same inputs as `solve`, from `prepare` with `format="A"`, and returns the same result, up to
+    rounding: the interior is computed in float64, and only then cast to the dtype of `a`.
 
-    Note the distance matrix `A` (generated automatically) is 5×5 regardless of `N`, but for large `N`,
-    assembly takes longer because there are more contributions to each matrix element.
+    In the interior, every pixel uses the same stencil, so the solution there is the same linear combination of
+    the neighbors' data values at every pixel: a correlation with one kernel per output channel, which is a
+    weighted 2D Savitzky–Golay filter. Only the pixels within `N` of an edge, whose stencils are clipped, are
+    solved one by one. The larger the image relative to `N`, the larger the saving.
 
-    `N`: neighborhood size parameter (how many grid spacings on each axis)
-    `X`, `Y`, `Z`: data in meshgrid format for x, y, and function value, respectively
-
-    `padding`: similar to convolution operations, one of:
-        "VALID": Operate in the interior only. This chops off `N` points at the edges on each axis.
-        "SAME": Preserve data tensor dimensions. Automatically use local extrapolation to estimate
-                `X`, `Y`, and `Z` outside the edges.
-
-    `stencil`: Optional: rank-2 np.array of integer offsets `[[Δx0, Δy0], [Δx1, Δy1], ...]`, in grid units.
-               This explicitly specifies which grid points to include to estimate the local model.
-
-               When specified:
-                 - Only the `padding="VALID"` mode is available (if you need edges too, consider
-                   the higher level API `hifi_differentiate` or `hifier_differentiate`),
-                 - `N` is ignored,
-                 - This custom `stencil` is used instead of automatically constructing a centered stencil
-                   based on the value of `N`.
-               The position of the valid part is automatically determined based on the stencil.
-
-    Return value is a rank-3 tensor of shape `[channels, ny, nx]`, where `channels` are
-    dx, dy, dx2, dxdy, dy2, in that order.
+    `neighbors`, `low_vram` and `low_vram_batch_size` concern only the edge pixels, and are accepted for symmetry
+    with `solve`; the edge pixels are few enough to assemble in one go.
     """
-    if padding.upper() not in ("VALID", "SAME"):
-        raise ValueError(f"Invalid padding '{padding}'; valid choices: 'VALID', 'SAME'")
-    if stencil is None and N is None:
-        raise ValueError("Must specify exactly one of `stencil` or `N`; neither was given.")
-    if stencil is not None and N is not None:
-        raise ValueError("Cannot specify both a custom `stencil` and `N`. When using a custom `stencil`, please call with `N=None`.")
-    if stencil is not None and padding.upper() == "SAME":
-        raise ValueError("Cannot use `padding='SAME'` with a custom `stencil`. Please use `padding='VALID'`.")
-    if padding.upper() == "SAME":
-        assert N is not None
-        X = pad_linear_2d(N, X)
-        Y = pad_linear_2d(N, Y)
-        Z = pad_quadratic_2d(N, Z)
-    for name, tensor in (("X", X), ("Y", Y), ("Z", Z)):
-        shape = tf.shape(tensor)
-        if len(shape) != 2:
-            raise ValueError(f"Expected `{name}` to be a rank-2 tensor; got rank {len(shape)}")
-        if not (int(shape[0]) >= 2 and int(shape[1]) >= 2):
-            raise ValueError(f"Expected `{name}` to be at least of size [2 2]; got {shape}")
-
-    # Generic offset distance stencil for all neighbors.
-    neighbors = stencil if stencil is not None else make_interior_stencil(N)  # [#k, 2]
-    min_yoffs = np.min(neighbors[:, 0])
-    max_yoffs = np.max(neighbors[:, 0])
-    min_xoffs = np.min(neighbors[:, 1])
-    max_xoffs = np.max(neighbors[:, 1])
-    max_abs_yoffs = max(abs(min_yoffs), abs(max_yoffs))
-    max_abs_xoffs = max(abs(min_xoffs), abs(max_xoffs))
-
-    # Derivative scaling for numerical stability: x' := x / xscale  ⇒  d/dx → (1 / xscale) d/dx'.
-    #
-    # We choose xscale to make magnitudes near 1. Similarly for y. We base the scaling on the grid spacing in raw coordinate space,
-    # defining the furthest distance in the stencil (along each coordinate axis) in the scaled space as 1.
-    #
-    # We need to cast to `float` in case `tf` decides to give us a scalar tensor instead of a bare scalar. This happens when `X` and `Y` are padded.
-    xscale = float(X[0, 1] - X[0, 0]) * max_abs_xoffs
-    yscale = float(Y[1, 0] - Y[0, 0]) * max_abs_yoffs
-
-    # Scale the data values to [-1, 1], too.
-    zscale = tf.reduce_max(tf.abs(Z)).numpy()
-    Z = Z / zscale
-
-    def cki(dx, dy):
-        """Compute the `c[k, i]` coefficients for surrogate fitting.
-
-        Essentially, the quadratic surrogate is based on the Taylor series of our function `f`::
-
-          f(xk, yk) ≈ f(xi, yi) + ∂f/∂x dx + ∂f/∂y dy + ∂²f/∂x² (1/2 dx²) + ∂²f/∂x∂y dx dy + ∂²f/∂y² (1/2 dy²)
-                   =: f(xi, yi) + ∂f/∂x c[k,0] + ∂f/∂y c[k,1] + ∂²f/∂x² c[k,2] + ∂²f/∂x∂y c[k,3] + ∂²f/∂y² c[k,4]
-
-        where the c[k,i] are known geometric factors. Given a neighborhood around a given center point (xi, yi)
-        with 6 or more pixels (xk, yk, fk), we can write a linear equation system that yields approximate
-        derivatives of the quadratic surrogate at the center point (xi, yi).
-
-        Because we are solving for 5 coefficients, we must use at least 6 neighbors to make the fitting problem
-        overdetermined (hence "least squares meshfree method"). Note that we are not actually solving an
-        overdetermined *linear equation system*. Although our *problem* is overdetermined, it turns out that
-        we can solve this problem using an appropriately constructed linear equation system with a square matrix.
-        See the `python-wlsqm` docs for details.
-
-        Also, the surrogate is *not* an exact truncation of the Taylor series of `f`, in the following sense:
-
-        If we were to later fit a higher-order surrogate, and compare the result to the quadratic surrogate,
-        also all the lower-order approximate derivatives would have slightly different values (even though the
-        algorithm is completely deterministic). This is unlike in a Taylor series, where increasing the order
-        adds more terms, but does not change the values of the ones already computed. The surrogate is
-        least-squares optimal, at the given order (and *only* at that order), absorbing also the truncation
-        error into the coefficients.
-
-        `dx`, `dy`: offset distance in raw coordinate space. Either:
-            - `float`, for a single pair of pixels
-            - rank-1 `np.array`, for a batch of pixel pairs
-
-        Return value:
-            For float input: `c[i]`, rank-1 `np.array` of shape `(5,)`
-            For array input with `k` elements: `c[k, i]`, rank-2 `np.array` of shape `(n, 5)`
-        """
-        dx = dx / xscale  # LHS: offset in scaled space (where the furthest distance in the stencil is 1)
-        dy = dy / yscale
-        return np.array([dx, dy, 0.5 * dx**2, dx * dy, 0.5 * dy**2]).T
-
-    # Since we have a uniform grid in this application, the distance matrix of neighbors for each point is the same,
-    # so we need to assemble only one.
-
-    iy, ix = -min_yoffs, -min_xoffs  # Any node in the interior is fine, since the local topology and geometry are the same for all of them.
-    # # This is what we want to do, but this crashes (invalid slice) if we hand it a padded `X` (which becomes a `tf.Tensor`):
-    # dx = X[iy + neighbors[:, 0], ix + neighbors[:, 1]] - X[iy, ix]  # [#k]
-    # dy = Y[iy + neighbors[:, 0], ix + neighbors[:, 1]] - Y[iy, ix]  # [#k]
-    # So let's do it the `tf` way instead:
-    indices = tf.constant(list(zip(iy + neighbors[:, 0], ix + neighbors[:, 1])))
-    dx = tf.gather_nd(X, indices) - X[iy, ix]  # [#k]
-    dy = tf.gather_nd(Y, indices) - Y[iy, ix]  # [#k]
-
-    # Tensor viewpoint. Define the indices as follows:
-    #   `n`: pixel in batch,
-    #   `k`: neighbor,
-    #   `i`: row of MLS equation system "A x = b"
-    #   `j`: column of MLS equation system "A x = b"
-    # and let `f[n] = f(x[n], y[n])`.
-    #
-    # Then, in the general case, the MLS equation systems for the batch are given by:
-    #   A[n,i,j] = ∑k( c[n,k,i] * c[n,k,j] )
-    #   b[n,i] = ∑k( (f[g[n,k]] - f[n]) * c[n,k,i] )
-    #
-    # where `g[n,k]` is the (global) pixel index, of neighbor `k` of pixel `n`.
-    #
-    # On a uniform grid, c[n1,k,i] = c[n2,k,i] =: c[k,i] for any n1, n2, so this simplifies to:
-    #   A[i,j] = ∑k( c[k,i] * c[k,j] )
-    #   b[n,i] = ∑k( (f[g[n,k]] - f[n]) * c[k,i] )
-    #
-    # In practice we still have to chop the edges, which modifies the pixel indexing slightly.
-    # Since we use a single stencil, we can form the equations for the interior part only, whereas
-    # for the neighbor data values we need to use the full original data.
-
-    # Assemble `A`:
-    c = cki(dx, dy)  # [#k, 5]
-    A = tf.einsum("ki,kj->ij", c, c)  # A[i,j] = ∑k( c[k,i] * c[k,j] )
-
-    # # In other words:
-    # A = np.zeros((5, 5))
-    # iy, ix = N, N
-    # for offset_y, offset_x in neighbors:
-    #     dx = X[iy + offset_y, ix + offset_x] - X[iy, ix]
-    #     dy = Y[iy + offset_y, ix + offset_x] - Y[iy, ix]
-    #     c = cki(dx, dy)
-    #     for j in range(5):
-    #         for n in range(5):
-    #             A[j, n] += c[j] * c[n]
-    # A = tf.constant(A)
-
-    # Form the right-hand side for each pixel. This is the only part that depends on the data values f.
-    #
-    # As per the above summary, we need to compute:
-    #   b[n,i] = ∑k( (f[g[n,k]] - f[n]) * c[k,i] )
-    #
-    # Let
-    #   df[n,k] := f[g[n,k]] - f[n]
-    # Then
-    #   b[n,i] = ∑k( df[n,k] * c[k,i] )
-    # which can be implemented as:
-    #   b = tf.einsum("nk,ki->ni", df, c)
-    #
-    # The tricky part is computing the index sets for df. First, we index the function value data linearly:
-    f = tf.reshape(Z, [-1])
-
-    # Then determine the multi-indices for the interior points:
-    npoints = tf.reduce_prod(tf.shape(X))
-    all_multi_to_linear = tf.reshape(tf.range(npoints), tf.shape(X))  # e.g. [0, 1, 2, 3, 4, 5, ...] -> [[0, 1, 2], [3, 4, 5], ...]; C storage order assumed
-
-    ystart = -min_yoffs
-    ystop = -max_yoffs if max_yoffs else None
-    xstart = -min_xoffs
-    xstop = -max_xoffs if max_xoffs else None
-    interior_multi_to_linear = all_multi_to_linear[ystart:ystop, xstart:xstop]  # take the valid part
-
-    interior_idx = tf.reshape(interior_multi_to_linear, [-1])  # [n_interior_points], linear index of each interior pixel
-    # linear index, C storage order: i = iy * size_x + ix
-    offset_idx = neighbors[:, 0] * tf.shape(X)[1] + neighbors[:, 1]  # [#k], linear index *offset* for each neighbor in the neighborhood
-
-    # Compute index sets for df. Use broadcasting to create an "outer sum" [n,1] + [1,k] -> [n,k].
-    n = tf.expand_dims(interior_idx, axis=1)  # [n_interior_points, 1]
-    offset_idx = tf.expand_dims(offset_idx, axis=0)  # [1, #k]
-    gnk = n + offset_idx  # [n_interior_points, #k], linear index of each neighbor of each interior pixel
-
-    # Now we can evaluate df, and finally b.
-    df = tf.gather(f, gnk) - tf.gather(f, n)  # [n_interior_points, #k]
-    # bs = tf.einsum("nk,ki->ni", df, c)  # This would be clearer...
-    bs = tf.einsum("nk,ki->in", df, c)  # ...but this is the ordering `tf.linalg.solve` wants (components on axis 0, batch on axis 1).
-    # (This ordering is when solving many RHS for the same LHS matrix.)
-
-    # # In other words:
-    # ny, nx = np.shape(X)
-    # bs = []
-    # for iy in range(N, ny - N):
-    #     for ix in range(N, nx - N):
-    #         b = np.zeros((5,))
-    #         for offset_y, offset_x in neighbors:
-    #             dx = X[iy + offset_y, ix + offset_x] - X[iy, ix]
-    #             dy = Y[iy + offset_y, ix + offset_x] - Y[iy, ix]
-    #             dz = Z[iy + offset_y, ix + offset_x] - Z[iy, ix]  # function value delta
-    #             c = cki(dx, dy)
-    #             for j in range(5):
-    #                 b[j] += dz * c[j]
-    #         bs.append(b)
-    # bs = tf.stack(bs, axis=1)
-
-    # The solution of the linear systems (one per pixel) yields the jacobian and hessian of the surrogate.
-    df = tf.linalg.solve(A, bs)  # [5, n_interior_points]
-
-    # Undo the derivative scaling,  d/dx' → d/dx
-    scale = tf.constant([xscale, yscale, xscale**2, xscale * yscale, yscale**2], dtype=df.dtype)
-    scale = tf.expand_dims(scale, axis=-1)  # for broadcasting
-    df = df / scale
-
-    df = tf.reshape(df, (5, *tf.shape(interior_multi_to_linear)))
-    return df * zscale
-
-
-# --------------------------------------------------------------------------------
-# Fit also function values.
-#
-# See `wlsqm_gen.pdf` in the `python-wlsqm` docs for details on the algorithm.
-
-def fit_quadratic(N: typing.Optional[int],
-                  X: typing.Union[np.array, tf.Tensor],
-                  Y: typing.Union[np.array, tf.Tensor],
-                  Z: typing.Union[np.array, tf.Tensor],
-                  *,
-                  padding: str,
-                  stencil: np.array = None) -> tf.Tensor:
-    """[kernel] Like `differentiate`, but fit function values too.
-
-    Each pixel is associated with a local quadratic model (in an overlapping patch of pixels).
-
-    As well as estimating derivatives, this can be used as a local least squares denoiser.
-
-    Note the distance matrix `A` (generated automatically) is 6×6 regardless of `N`, but for large `N`,
-    assembly takes longer because there are more contributions to each matrix element.
-
-    `N`: neighborhood size parameter (how many grid spacings on each axis)
-    `X`, `Y`, `Z`: data in meshgrid format for x, y, and function value, respectively
-
-    `padding`: similar to convolution operations, one of:
-        "VALID": Operate in the interior only. This chops off `N` points at the edges on each axis.
-        "SAME": Preserve data tensor dimensions. Automatically use local extrapolation to estimate
-                `X`, `Y`, and `Z` outside the edges.
-
-    `stencil`: Optional: rank-2 np.array of integer offsets `[[Δx0, Δy0], [Δx1, Δy1], ...]`, in grid units.
-               This explicitly specifies which grid points to include to estimate the local model.
-
-               When specified:
-                 - Only the `padding="VALID"` mode is available (if you need edges too, consider
-                   the higher level API `hifi_differentiate` or `hifier_differentiate`),
-                 - `N` is ignored,
-                 - This custom `stencil` is used instead of automatically constructing a centered stencil
-                   based on the value of `N`.
-               The position of the valid part is automatically determined based on the stencil.
-
-    Return value is a rank-3 tensor of shape `[channels, ny, nx]`, where `channels` are
-    f, dx, dy, dx2, dxdy, dy2, in that order.
-    """
-    if padding.upper() not in ("VALID", "SAME"):
-        raise ValueError(f"Invalid padding '{padding}'; valid choices: 'VALID', 'SAME'")
-    if stencil is None and N is None:
-        raise ValueError("Must specify exactly one of `stencil` or `N`; neither was given.")
-    if stencil is not None and N is not None:
-        raise ValueError("Cannot specify both a custom `stencil` and `N`. When using a custom `stencil`, please call with `N=None`.")
-    if stencil is not None and padding.upper() == "SAME":
-        raise ValueError("Cannot use `padding='SAME'` with a custom `stencil`. Please use `padding='VALID'`.")
-    if padding.upper() == "SAME":
-        assert N is not None
-        X = pad_linear_2d(N, X)
-        Y = pad_linear_2d(N, Y)
-        Z = pad_quadratic_2d(N, Z)
-    for name, tensor in (("X", X), ("Y", Y), ("Z", Z)):
-        shape = tf.shape(tensor)
-        if len(shape) != 2:
-            raise ValueError(f"Expected `{name}` to be a rank-2 tensor; got rank {len(shape)}")
-        if not (int(shape[0]) >= 2 and int(shape[1]) >= 2):
-            raise ValueError(f"Expected `{name}` to be at least of size [2 2]; got {repr(shape)}")
-
-    neighbors = stencil if stencil is not None else make_interior_stencil(N)  # [#k, 2]
-    min_yoffs = np.min(neighbors[:, 0])
-    max_yoffs = np.max(neighbors[:, 0])
-    min_xoffs = np.min(neighbors[:, 1])
-    max_xoffs = np.max(neighbors[:, 1])
-    max_abs_yoffs = max(abs(min_yoffs), abs(max_yoffs))
-    max_abs_xoffs = max(abs(min_xoffs), abs(max_xoffs))
-
-    xscale = float(X[0, 1] - X[0, 0]) * max_abs_xoffs
-    yscale = float(Y[1, 0] - Y[0, 0]) * max_abs_yoffs
-
-    zscale = tf.reduce_max(tf.abs(Z)).numpy()
-    Z = Z / zscale
-
-    def cki(dx, dy):
-        dx = dx / xscale
-        dy = dy / yscale
-        one = tf.ones_like(dx)  # for the constant term of the fit
-        return np.array([one, dx, dy, 0.5 * dx**2, dx * dy, 0.5 * dy**2]).T
-
-    iy, ix = -min_yoffs, -min_xoffs  # Any node in the interior is fine, since the local topology and geometry are the same for all of them.
-    indices = tf.constant(list(zip(iy + neighbors[:, 0], ix + neighbors[:, 1])))
-    dx = tf.gather_nd(X, indices) - X[iy, ix]  # [#k]
-    dy = tf.gather_nd(Y, indices) - Y[iy, ix]  # [#k]
-
-    # Definitions as before. In the general case, the MLS equation systems for the batch are now given by:
-    #   A[n,i,j] = ∑k( c[n,k,i] * c[n,k,j] )
-    #   b[n,i] = ∑k( f[g[n,k]] * c[n,k,i] )
-    #
-    # where `g[n,k]` is the (global) pixel index, of neighbor `k` of pixel `n`.
-    #
-    # On a uniform grid, c[n1,k,i] = c[n2,k,i] =: c[k,i] for any n1, n2, so this simplifies to:
-    #   A[i,j] = ∑k( c[k,i] * c[k,j] )
-    #   b[n,i] = ∑k( f[g[n,k]] * c[k,i] )
-    #
-    # Note we now have a constant term in the fit (there's one more value for the index `k`),
-    # and `f[n]` is no longer needed in `b`. We essentially take the `f[g[n,k]]` as given
-    # (we will least-squares over them anyway, so it doesn't matter if they're noisy),
-    # and treat `f[n]` as missing. We then attempt to fit a constant term as an approximation
-    # for `f[n]`. Details in `wlsqm_gen.pdf`.
-    #
-    # (Note that the function value at the center point can actually be used, simply by including
-    #  the center point `[0, 0]` in the stencil. Then it's treated as one of the `f[g[n,k]]`,
-    #  just like the actual neighbors. Only the constant term is nonzero at the center.)
-
-    # Assemble `A`:
-    c = cki(dx, dy)  # [#k, #rows]
-    A = tf.einsum("ki,kj->ij", c, c)  # A[i,j] = ∑k( c[k,i] * c[k,j] )
-
-    # Form the right-hand side for each pixel. This is the only part that depends on the data values f.
-    #
-    # As per the above summary, we need to compute:
-    #   b[n,i] = ∑k( f[g[n,k]] * c[k,i] )
-    #
-    # which can be implemented as:
-    #   b = tf.einsum("nk,ki->ni", fgnk, c)
-    #
-    # The tricky part is computing the index sets for df. First, we index the function value data linearly:
-    f = tf.reshape(Z, [-1])
-
-    # Then determine the multi-indices for the interior points:
-    npoints = tf.reduce_prod(tf.shape(X))
-    all_multi_to_linear = tf.reshape(tf.range(npoints), tf.shape(X))  # e.g. [0, 1, 2, 3, 4, 5, ...] -> [[0, 1, 2], [3, 4, 5], ...]; C storage order assumed
-
-    ystart = -min_yoffs
-    ystop = -max_yoffs if max_yoffs else None
-    xstart = -min_xoffs
-    xstop = -max_xoffs if max_xoffs else None
-    interior_multi_to_linear = all_multi_to_linear[ystart:ystop, xstart:xstop]  # take the valid part
-
-    interior_idx = tf.reshape(interior_multi_to_linear, [-1])  # [n_interior_points], linear index of each interior pixel
-    # linear index, C storage order: i = iy * size_x + ix
-    offset_idx = neighbors[:, 0] * tf.shape(X)[1] + neighbors[:, 1]  # [#k], linear index *offset* for each neighbor in the neighborhood
-
-    # Compute index sets for df. Use broadcasting to create an "outer sum" [n,1] + [1,k] -> [n,k].
-    n = tf.expand_dims(interior_idx, axis=1)  # [n_interior_points, 1]
-    offset_idx = tf.expand_dims(offset_idx, axis=0)  # [1, #k]
-    gnk = n + offset_idx  # [n_interior_points, #k], linear index of each neighbor of each interior pixel
-
-    # Now we can evaluate df, and finally b.
-    fgnk = tf.gather(f, gnk)  # [n_interior_points, #k]
-    bs = tf.einsum("nk,ki->in", fgnk, c)
-
-    df = tf.linalg.solve(A, bs)  # [nrows, n_interior_points]
-
-    # Undo the derivative scaling,  d/dx' → d/dx
-    scale = tf.constant([1.0, xscale, yscale, xscale**2, xscale * yscale, yscale**2], dtype=df.dtype)
-    scale = tf.expand_dims(scale, axis=-1)  # for broadcasting
-    df = df / scale
-
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (6 for quadratic in 2D)
-    df = tf.reshape(df, (nrows, *tf.shape(interior_multi_to_linear)))
-    return df * zscale
-
-
-def fit_linear(N: typing.Optional[int],
-               X: typing.Union[np.array, tf.Tensor],
-               Y: typing.Union[np.array, tf.Tensor],
-               Z: typing.Union[np.array, tf.Tensor],
-               *,
-               padding: str,
-               stencil: np.array = None) -> tf.Tensor:
-    """[kernel] Like `fit_quadratic`, but fit function values and first derivatives only.
-
-    Each pixel is associated with a local linear model (in an overlapping patch of pixels).
-
-    This can be used as a local least squares denoiser.
-
-    Return value is a rank-3 tensor of shape `[channels, ny, nx]`, where `channels` are
-    f, dx, dy, in that order.
-    """
-    if padding.upper() not in ("VALID", "SAME"):
-        raise ValueError(f"Invalid padding '{padding}'; valid choices: 'VALID', 'SAME'")
-    if stencil is None and N is None:
-        raise ValueError("Must specify exactly one of `stencil` or `N`; neither was given.")
-    if stencil is not None and N is not None:
-        raise ValueError("Cannot specify both a custom `stencil` and `N`. When using a custom `stencil`, please call with `N=None`.")
-    if stencil is not None and padding.upper() == "SAME":
-        raise ValueError("Cannot use `padding='SAME'` with a custom `stencil`. Please use `padding='VALID'`.")
-    if padding.upper() == "SAME":
-        assert N is not None
-        X = pad_linear_2d(N, X)
-        Y = pad_linear_2d(N, Y)
-        Z = pad_quadratic_2d(N, Z)
-    for name, tensor in (("X", X), ("Y", Y), ("Z", Z)):
-        shape = tf.shape(tensor)
-        if len(shape) != 2:
-            raise ValueError(f"Expected `{name}` to be a rank-2 tensor; got rank {len(shape)}")
-        if not (int(shape[0]) >= 2 and int(shape[1]) >= 2):
-            raise ValueError(f"Expected `{name}` to be at least of size [2 2]; got {shape}")
-
-    neighbors = stencil if stencil is not None else make_interior_stencil(N)  # [#k, 2]
-    min_yoffs = np.min(neighbors[:, 0])
-    max_yoffs = np.max(neighbors[:, 0])
-    min_xoffs = np.min(neighbors[:, 1])
-    max_xoffs = np.max(neighbors[:, 1])
-    max_abs_yoffs = max(abs(min_yoffs), abs(max_yoffs))
-    max_abs_xoffs = max(abs(min_xoffs), abs(max_xoffs))
-
-    xscale = float(X[0, 1] - X[0, 0]) * max_abs_xoffs
-    yscale = float(Y[1, 0] - Y[0, 0]) * max_abs_yoffs
-
-    zscale = tf.reduce_max(tf.abs(Z)).numpy()
-    Z = Z / zscale
-
-    def cki(dx, dy):
-        dx = dx / xscale
-        dy = dy / yscale
-        one = tf.ones_like(dx)  # for the constant term of the fit
-        return np.array([one, dx, dy]).T
-
-    iy, ix = -min_yoffs, -min_xoffs  # Any node in the interior is fine, since the local topology and geometry are the same for all of them.
-    indices = tf.constant(list(zip(iy + neighbors[:, 0], ix + neighbors[:, 1])))
-    dx = tf.gather_nd(X, indices) - X[iy, ix]  # [#k]
-    dy = tf.gather_nd(Y, indices) - Y[iy, ix]  # [#k]
-
-    # Assemble `A`:
-    c = cki(dx, dy)  # [#k, 3]
-    A = tf.einsum("ki,kj->ij", c, c)  # A[i,j] = ∑k( c[k,i] * c[k,j] )
-
-    # Form the right-hand side for each point.
-    #   b[n,i] = ∑k( f[g[n,k]] * c[k,i] )
-    f = tf.reshape(Z, [-1])
-
-    npoints = tf.reduce_prod(tf.shape(X))
-    all_multi_to_linear = tf.reshape(tf.range(npoints), tf.shape(X))  # e.g. [0, 1, 2, 3, 4, 5, ...] -> [[0, 1, 2], [3, 4, 5], ...]; C storage order assumed
-
-    ystart = -min_yoffs
-    ystop = -max_yoffs if max_yoffs else None
-    xstart = -min_xoffs
-    xstop = -max_xoffs if max_xoffs else None
-    interior_multi_to_linear = all_multi_to_linear[ystart:ystop, xstart:xstop]  # take the valid part
-
-    interior_idx = tf.reshape(interior_multi_to_linear, [-1])  # [n_interior_points], linear index of each interior pixel
-    # linear index, C storage order: i = iy * size_x + ix
-    offset_idx = neighbors[:, 0] * tf.shape(X)[1] + neighbors[:, 1]  # [#k], linear index *offset* for each neighbor in the neighborhood
-
-    # Compute index sets for df. Use broadcasting to create an "outer sum" [n,1] + [1,k] -> [n,k].
-    n = tf.expand_dims(interior_idx, axis=1)  # [n_interior_points, 1]
-    offset_idx = tf.expand_dims(offset_idx, axis=0)  # [1, #k]
-    gnk = n + offset_idx  # [n_interior_points, #k], linear index of each neighbor of each interior pixel
-
-    # Now we can evaluate df, and finally b.
-    fgnk = tf.gather(f, gnk)  # [n_interior_points, #k]
-    bs = tf.einsum("nk,ki->in", fgnk, c)
-
-    df = tf.linalg.solve(A, bs)  # [nrows, n_interior_points]
-
-    # Undo the derivative scaling,  d/dx' → d/dx
-    scale = tf.constant([1.0, xscale, yscale], dtype=df.dtype)
-    scale = tf.expand_dims(scale, axis=-1)  # for broadcasting
-    df = df / scale
-
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (3 for linear in 2D)
-    df = tf.reshape(df, (nrows, *tf.shape(interior_multi_to_linear)))
-    return df * zscale
-
-
-def fit_constant(N: typing.Optional[int],
-                 X: typing.Union[np.array, tf.Tensor],
-                 Y: typing.Union[np.array, tf.Tensor],
-                 Z: typing.Union[np.array, tf.Tensor],
-                 *,
-                 padding: str,
-                 stencil: np.array = None) -> tf.Tensor:
-    """[kernel] Like `fit_quadratic`, but fit function values only.
-
-    Each pixel is associated with a local constant model (in an overlapping patch of pixels).
-
-    This can be used as a local least squares denoiser.
-
-    Return value is a rank-3 tensor of shape `[1, ny, nx]` (for API consistency with the other kernels).
-    The only channel is the function value.
-    """
-    if padding.upper() not in ("VALID", "SAME"):
-        raise ValueError(f"Invalid padding '{padding}'; valid choices: 'VALID', 'SAME'")
-    if stencil is None and N is None:
-        raise ValueError("Must specify exactly one of `stencil` or `N`; neither was given.")
-    if stencil is not None and N is not None:
-        raise ValueError("Cannot specify both a custom `stencil` and `N`. When using a custom `stencil`, please call with `N=None`.")
-    if stencil is not None and padding.upper() == "SAME":
-        raise ValueError("Cannot use `padding='SAME'` with a custom `stencil`. Please use `padding='VALID'`.")
-    if padding.upper() == "SAME":
-        assert N is not None
-        X = pad_linear_2d(N, X)
-        Y = pad_linear_2d(N, Y)
-        Z = pad_quadratic_2d(N, Z)
-    for name, tensor in (("X", X), ("Y", Y), ("Z", Z)):
-        shape = tf.shape(tensor)
-        if len(shape) != 2:
-            raise ValueError(f"Expected `{name}` to be a rank-2 tensor; got rank {len(shape)}")
-        if not (int(shape[0]) >= 2 and int(shape[1]) >= 2):
-            raise ValueError(f"Expected `{name}` to be at least of size [2 2]; got {shape}")
-
-    neighbors = stencil if stencil is not None else make_interior_stencil(N)  # [#k, 2]
-    min_yoffs = np.min(neighbors[:, 0])
-    max_yoffs = np.max(neighbors[:, 0])
-    min_xoffs = np.min(neighbors[:, 1])
-    max_xoffs = np.max(neighbors[:, 1])
-
-    zscale = tf.reduce_max(tf.abs(Z)).numpy()
-    Z = Z / zscale
-
-    # TODO: this is stupid, rewrite the whole kernel for the piecewise constant case.
-    def cki(dx, dy):
-        one = tf.ones_like(dx)  # for the constant term of the fit
-        return np.array([one]).T
-
-    iy, ix = -min_yoffs, -min_xoffs  # Any node in the interior is fine, since the local topology and geometry are the same for all of them.
-    indices = tf.constant(list(zip(iy + neighbors[:, 0], ix + neighbors[:, 1])))
-    dx = tf.gather_nd(X, indices) - X[iy, ix]  # [#k]
-    dy = tf.gather_nd(Y, indices) - Y[iy, ix]  # [#k]
-
-    # Assemble `A`:
-    c = cki(dx, dy)  # [#k, 1]
-    A = tf.einsum("ki,kj->ij", c, c)  # A[i,j] = ∑k( c[k,i] * c[k,j] )
-
-    # Form the right-hand side for each point.
-    #   b[n,i] = ∑k( f[g[n,k]] * c[k,i] )
-    f = tf.reshape(Z, [-1])
-
-    npoints = tf.reduce_prod(tf.shape(X))
-    all_multi_to_linear = tf.reshape(tf.range(npoints), tf.shape(X))  # e.g. [0, 1, 2, 3, 4, 5, ...] -> [[0, 1, 2], [3, 4, 5], ...]; C storage order assumed
-
-    ystart = -min_yoffs
-    ystop = -max_yoffs if max_yoffs else None
-    xstart = -min_xoffs
-    xstop = -max_xoffs if max_xoffs else None
-    interior_multi_to_linear = all_multi_to_linear[ystart:ystop, xstart:xstop]  # take the valid part
-
-    interior_idx = tf.reshape(interior_multi_to_linear, [-1])  # [n_interior_points], linear index of each interior pixel
-    # linear index, C storage order: i = iy * size_x + ix
-    offset_idx = neighbors[:, 0] * tf.shape(X)[1] + neighbors[:, 1]  # [#k], linear index *offset* for each neighbor in the neighborhood
-
-    # Compute index sets for df. Use broadcasting to create an "outer sum" [n,1] + [1,k] -> [n,k].
-    n = tf.expand_dims(interior_idx, axis=1)  # [n_interior_points, 1]
-    offset_idx = tf.expand_dims(offset_idx, axis=0)  # [1, #k]
-    gnk = n + offset_idx  # [n_interior_points, #k], linear index of each neighbor of each interior pixel
-
-    # Now we can evaluate df, and finally b.
-    fgnk = tf.gather(f, gnk)  # [n_interior_points, #k]
-    bs = tf.einsum("nk,ki->in", fgnk, c)
-
-    df = tf.linalg.solve(A, bs)  # [nrows, n_interior_points]
-
-    nrows = tf.get_static_value(tf.shape(c), partial=True)[2]  # components of fit (1 for piecewise constant)
-    df = tf.reshape(df, (nrows, *tf.shape(interior_multi_to_linear)))
-    return df * zscale
-
-
-# --------------------------------------------------------------------------------
-# Improved edge handling
-#
-# Not as good as `prepare`/`solve`, but better than extrapolation with `padding="SAME"`.
-#
-# We provide two variants, `hifi_differentiate` and `hifier_differentiate`. The quality difference is in the name. :)
-
-def hifi_differentiate(N: int,
-                       X: typing.Union[np.array, tf.Tensor],
-                       Y: typing.Union[np.array, tf.Tensor],
-                       Z: typing.Union[np.array, tf.Tensor],
-                       *,
-                       kernel: typing.Callable = differentiate):
-    """[high-level] Like `differentiate` or `fit_quadratic`, but treat the edges using asymmetric stencils.
-
-    This combines the accuracy advantage of `padding="VALID"` with the range of `padding="SAME"`.
-    The results won't be *fully* accurate near the edges, but they do come from the actual data,
-    so in general they should be better than a simple quadratic extrapolation (which is what
-    `differentiate` and `fit_quadratic` use when `padding="SAME"`).
-
-    `N`: Neighborhood size; must be ≥ 2 to make the equation system solvable also near the corners.
-         (There must be at least 6 points in the stencil for `differentiate`, 7 for `fit_quadratic`,
-          after the central `(2 * N + 1, 2 * N + 1)` stencil is clipped to the data region.)
-
-    `kernel`: One of the WLSQM differentiation functions, such as `differentiate` or `fit_quadratic`.
-    """
-    if N < 2:
-        raise ValueError(f"`hifi_differentiate` requires N ≥ 2; got {N}.")
-
-    intarray = lambda x: np.array(x, dtype=int)
-    ny, nx = tf.shape(Z).numpy()
-
-    interior_stencil = intarray([[iy, ix] for iy in range(-N, N + 1)
-                                          for ix in range(-N, N + 1)])
-    interior = kernel(N=None, X=X, Y=Y, Z=Z, padding="VALID", stencil=interior_stencil)
-    assert (tf.shape(interior).numpy()[1:] == (ny - 2 * N, nx - 2 * N)).all(), tf.shape(interior)
-
-    top_stencil = intarray([[iy, ix] for iy in range(0, N + 1)
-                                     for ix in range(-N, N + 1)])
-    top = kernel(N=None, X=X[:(2 * N), :], Y=Y[:(2 * N), :], Z=Z[:(2 * N), :], padding="VALID", stencil=top_stencil)
-    assert (tf.shape(top).numpy()[1:] == (N, nx - 2 * N)).all(), tf.shape(top)
-
-    bottom_stencil = intarray([[iy, ix] for iy in range(-N, 1)
-                                        for ix in range(-N, N + 1)])
-    bottom = kernel(N=None, X=X[-(2 * N):, :], Y=Y[-(2 * N):, :], Z=Z[-(2 * N):, :], padding="VALID", stencil=bottom_stencil)
-    assert (tf.shape(bottom).numpy()[1:] == (N, nx - 2 * N)).all(), tf.shape(bottom)
-
-    left_stencil = intarray([[iy, ix] for iy in range(-N, N + 1)
-                                      for ix in range(0, N + 1)])
-    left = kernel(N=None, X=X[:, :(2 * N)], Y=Y[:, :(2 * N)], Z=Z[:, :(2 * N)], padding="VALID", stencil=left_stencil)
-    assert (tf.shape(left).numpy()[1:] == (ny - 2 * N, N)).all(), tf.shape(left)
-
-    right_stencil = intarray([[iy, ix] for iy in range(-N, N + 1)
-                                       for ix in range(-N, 1)])
-    right = kernel(N=None, X=X[:, -(2 * N):], Y=Y[:, -(2 * N):], Z=Z[:, -(2 * N):], padding="VALID", stencil=right_stencil)
-    assert (tf.shape(right).numpy()[1:] == (ny - 2 * N, N)).all(), tf.shape(right)
-
-    ul_stencil = intarray([[iy, ix] for iy in range(0, N + 1)
-                                    for ix in range(0, N + 1)])
-    ul = kernel(N=None, X=X[:(2 * N), :(2 * N)], Y=Y[:(2 * N), :(2 * N)], Z=Z[:(2 * N), :(2 * N)], padding="VALID", stencil=ul_stencil)
-    assert (tf.shape(ul).numpy()[1:] == (N, N)).all(), tf.shape(ul)
-
-    ur_stencil = intarray([[iy, ix] for iy in range(0, N + 1)
-                                    for ix in range(-N, 1)])
-    ur = kernel(N=None, X=X[:(2 * N), -(2 * N):], Y=Y[:(2 * N), -(2 * N):], Z=Z[:(2 * N), -(2 * N):], padding="VALID", stencil=ur_stencil)
-    assert (tf.shape(ur).numpy()[1:] == (N, N)).all(), tf.shape(ur)
-
-    ll_stencil = intarray([[iy, ix] for iy in range(-N, 1)
-                                    for ix in range(0, N + 1)])
-    ll = kernel(N=None, X=X[-(2 * N):, :(2 * N)], Y=Y[-(2 * N):, :(2 * N)], Z=Z[-(2 * N):, :(2 * N)], padding="VALID", stencil=ll_stencil)
-    assert (tf.shape(ll).numpy()[1:] == (N, N)).all(), tf.shape(ll)
-
-    lr_stencil = intarray([[iy, ix] for iy in range(-N, 1)
-                                    for ix in range(-N, 1)])
-    lr = kernel(N=None, X=X[-(2 * N):, -(2 * N):], Y=Y[-(2 * N):, -(2 * N):], Z=Z[-(2 * N):, -(2 * N):], padding="VALID", stencil=lr_stencil)
-    assert (tf.shape(lr).numpy()[1:] == (N, N)).all(), tf.shape(lr)
-
-    # Assemble the output.
-    # Data format is [channels, rows, columns].
-
-    # 1) Assemble padded top and bottom edges, with corners.
-    fulltop = tf.concat([ul, top, ur], axis=2)  # e.g. [[5, 10, 10], [5, 10, 236], [5, 10, 10]] -> [5, 10, 256]
-    fullbottom = tf.concat([ll, bottom, lr], axis=2)
-
-    # 2) Assemble middle part, padding left and right.
-    widened = tf.concat([left, interior, right], axis=2)  # e.g. [[5, 236, 10], [5, 236, 236], [5, 236, 10]] -> [5, 236, 256]
-
-    # 3) Assemble the final tensor.
-    padded = tf.concat([fulltop, widened, fullbottom], axis=1)  # e.g. [[5, 10, 256], [5, 236, 256], [5, 10, 256]] -> [5, 256, 256]
-    return padded
-
-
-def hifier_differentiate(N: int,
-                         X: typing.Union[np.array, tf.Tensor],
-                         Y: typing.Union[np.array, tf.Tensor],
-                         Z: typing.Union[np.array, tf.Tensor],
-                         *,
-                         kernel: typing.Callable = differentiate):
-    """[high-level] Like `hifi_differentiate`, but with specialized stencils for each row/column near the edge.
-
-    This is slower, but uses all the data near the edges, for a much more accurate estimate especially
-    when the data is noisy.
-
-    At the corners, we do a simple approximation based on averaging the two applicable edge handlers at each corner.
-    """
-    if N < 2:
-        raise ValueError(f"`hifi_differentiate` requires N ≥ 2; got {N}.")
-
-    intarray = lambda x: np.array(x, dtype=int)
-    ny, nx = tf.shape(Z).numpy()
-
-    # The interior can be handled uniformly, so it costs just one differentiator dispatch (for a large amount of data).
-    interior_stencil = intarray([[iy, ix] for iy in range(-N, N + 1)
-                                          for ix in range(-N, N + 1)])
-    interior = kernel(N=None, X=X, Y=Y, Z=Z, padding="VALID", stencil=interior_stencil)
-    assert (tf.shape(interior).numpy()[1:] == (ny - 2 * N, nx - 2 * N)).all(), tf.shape(interior)
-
-    # Treat the edges.
-    #
-    # E.g. for N = 2 at the top edge, we can customize the stencil for each row like this:
-    #
-    #   row 0  row 1  row 2 ... (look as much up as we have data available)
-    #   ++x++  +++++  +++++
-    #   +++++  ++x++  +++++
-    #   +++++  +++++  ++x++
-    #          +++++  +++++
-    #                 +++++
-    #
-    # Compare `hifi_differentiate`, which uses the "row 0" type of stencil for all rows near the upper edge.
-    # Our strategy costs N differentiator dispatches per edge.
-    #
-    def treat_top(ix_start=-N, ix_stop=N + 1, datax_start=0, datax_stop=None):
-        rows = []
-        for row in range(N):
-            top_stencil = intarray([[iy, ix] for iy in range(-row, N + 1)
-                                             for ix in range(ix_start, ix_stop)])
-            this_row = kernel(N=None,
-                              X=X[:(N + row + 1), datax_start:datax_stop],
-                              Y=Y[:(N + row + 1), datax_start:datax_stop],
-                              Z=Z[:(N + row + 1), datax_start:datax_stop],
-                              padding="VALID", stencil=top_stencil)
-            assert tf.shape(this_row).numpy()[1] == 1, tf.shape(this_row)  # one row
-            rows.append(this_row)
-        return tf.concat(rows, axis=1)
-    top = treat_top()
-    assert (tf.shape(top).numpy()[1:] == (N, nx - 2 * N)).all(), tf.shape(top)
-
-    def treat_bottom(ix_start=-N, ix_stop=N + 1, datax_start=0, datax_stop=None):
-        rows = []
-        for row in range(-N, 0):
-            bottom_stencil = intarray([[iy, ix] for iy in range(-N, -row)
-                                                for ix in range(ix_start, ix_stop)])
-            this_row = kernel(N=None,
-                              X=X[-(N - row):, datax_start:datax_stop],
-                              Y=Y[-(N - row):, datax_start:datax_stop],
-                              Z=Z[-(N - row):, datax_start:datax_stop],
-                              padding="VALID", stencil=bottom_stencil)
-            assert tf.shape(this_row).numpy()[1] == 1, tf.shape(this_row)  # one row
-            rows.append(this_row)
-        return tf.concat(rows, axis=1)
-    bottom = treat_bottom()
-    assert (tf.shape(bottom).numpy()[1:] == (N, nx - 2 * N)).all(), tf.shape(bottom)
-
-    #  col0  col1  col2  ... (look as much to the left as we have data available)
-    #   +++  ++++  +++++
-    #   +++  ++++  +++++
-    #   x++  +x++  ++x++
-    #   +++  ++++  +++++
-    #   +++  ++++  +++++
-    def treat_left(iy_start=-N, iy_stop=N + 1, datay_start=0, datay_stop=None):
-        cols = []
-        for col in range(N):
-            left_stencil = intarray([[iy, ix] for iy in range(iy_start, iy_stop)
-                                              for ix in range(-col, N + 1)])
-            this_col = kernel(N=None,
-                              X=X[datay_start:datay_stop, :(N + col + 1)],
-                              Y=Y[datay_start:datay_stop, :(N + col + 1)],
-                              Z=Z[datay_start:datay_stop, :(N + col + 1)],
-                              padding="VALID", stencil=left_stencil)
-            assert tf.shape(this_col).numpy()[2] == 1, tf.shape(this_col)  # one column
-            cols.append(this_col)
-        return tf.concat(cols, axis=2)
-    left = treat_left()
-    assert (tf.shape(left).numpy()[1:] == (ny - 2 * N, N)).all(), tf.shape(left)
-
-    def treat_right(iy_start=-N, iy_stop=N + 1, datay_start=0, datay_stop=None):
-        cols = []
-        for col in range(-N, 0):
-            right_stencil = intarray([[iy, ix] for iy in range(iy_start, iy_stop)
-                                               for ix in range(-N, -col)])
-            this_col = kernel(N=None,
-                              X=X[datay_start:datay_stop, -(N - col):],
-                              Y=Y[datay_start:datay_stop, -(N - col):],
-                              Z=Z[datay_start:datay_stop, -(N - col):],
-                              padding="VALID", stencil=right_stencil)
-            assert tf.shape(this_col).numpy()[2] == 1, tf.shape(this_col)  # one column
-            cols.append(this_col)
-        return tf.concat(cols, axis=2)
-    right = treat_right()
-    assert (tf.shape(right).numpy()[1:] == (ny - 2 * N, N)).all(), tf.shape(right)
-
-    # The most accurate solution in the corners would be to use a per-pixel customized stencil,
-    # at a cost of N² differentiator dispatches per corner (one for each pixel in the corner region).
-    #
-    # Let's try a cheaper solution, which also allows us to reuse the edge handlers: use both applicable
-    # variants of edge treatment, and average them, at a cost of 2*N dispatches per corner.
-    #
-    # That is, e.g. at the upper left, with N = 2, average the result from these stencils (top edge treatment):
-    #
-    #   row 0  row 1  row 2 ... (to accommodate corner, look only to the right)
-    #     x++    +++    +++
-    #     +++    x++    +++
-    #     +++    +++    x++
-    #            +++    +++
-    #                   +++
-    #
-    # with the result from these (left edge treatment):
-    #
-    #   col 0 col 1  col 2 ... (to accommodate corner, look only down)
-    #     x++  +x++  ++x++
-    #     +++  ++++  +++++
-    #     +++  ++++  +++++
-    #
-    # Feeding in a data region of size [2 * N, 2 * N] then yields a result of size [N, N].
-    #
-    # The quality is worst at the corner pixel, where both stencils coincide, and are only of size [N + 1, N + 1].
-    # There's not much that can be done about that, except use a larger neighborhood and risk numerical instability.
-    # Even the optimal N² method would have this limitation.
-    ul1 = treat_top(ix_start=0, datax_stop=2 * N)
-    ul2 = treat_left(iy_start=0, datay_stop=2 * N)
-    ul = (ul1 + ul2) / 2
-    assert (tf.shape(ul).numpy()[1:] == (N, N)).all(), tf.shape(ul)
-
-    ur1 = treat_top(ix_stop=1, datax_start=-2 * N)
-    ur2 = treat_right(iy_start=0, datay_stop=2 * N)
-    ur = (ur1 + ur2) / 2
-    assert (tf.shape(ur).numpy()[1:] == (N, N)).all(), tf.shape(ur)
-
-    ll1 = treat_bottom(ix_start=0, datax_stop=2 * N)
-    ll2 = treat_left(iy_stop=1, datay_start=-2 * N)
-    ll = (ll1 + ll2) / 2
-    assert (tf.shape(ll).numpy()[1:] == (N, N)).all(), tf.shape(ll)
-
-    lr1 = treat_bottom(ix_stop=1, datax_start=-2 * N)
-    lr2 = treat_right(iy_stop=1, datay_start=-2 * N)
-    lr = (lr1 + lr2) / 2
-    assert (tf.shape(lr).numpy()[1:] == (N, N)).all(), tf.shape(lr)
-
-    # Assemble the output.
-    # Data format is [channels, rows, columns].
-
-    # 1) Assemble padded top and bottom edges, with corners.
-    fulltop = tf.concat([ul, top, ur], axis=2)  # e.g. [[5, 10, 10], [5, 10, 236], [5, 10, 10]] -> [5, 10, 256]
-    fullbottom = tf.concat([ll, bottom, lr], axis=2)
-
-    # 2) Assemble middle part, padding left and right.
-    widened = tf.concat([left, interior, right], axis=2)  # e.g. [[5, 236, 10], [5, 236, 236], [5, 236, 10]] -> [5, 236, 256]
-
-    # 3) Assemble the final tensor.
-    padded = tf.concat([fulltop, widened, fullbottom], axis=1)  # e.g. [[5, 10, 256], [5, 236, 256], [5, 10, 256]] -> [5, 256, 256]
-    return padded
+    z = torch.as_tensor(z, device=a.device)
+    shape = z.shape
+    ny, nx = shape
+    z, zmax = _normalize(z, a.dtype)
+
+    # Stencil 0 is the interior stencil, by construction in `prepare`; the first interior pixel is at row and
+    # column `N`, which recovers `N` from the preparation alone.
+    is_interior = point_to_stencil == 0
+    N = int(torch.nonzero(is_interior)[0, 0]) // nx
+
+    # The interior filter: for the data values `zk` of the stencil, the solution is `A⁻¹ cᵀ zk`, so the rows of
+    # `W = A⁻¹ cᵀ` are the kernels, one per output channel. `A` is assembled from `c` as `_assemble_a` does.
+    c0 = c[0].to(torch.float64)  # [#k, #rows]; the interior stencil has no padding
+    W = torch.linalg.solve(c0.T @ c0, c0.T)  # [#rows, #k]
+
+    # Lay each kernel out on the (2N + 1)² box. A linear offset `off = iy * nx + ix`, with `|ix| ≤ N` and
+    # `nx ≥ 2N + 1`, decodes uniquely: `0 ≤ ix + N < nx`, so `iy` is the floor of `(off + N) / nx`.
+    offsets = stencils[0]
+    iy = torch.div(offsets + N, nx, rounding_mode="floor")
+    ix = offsets - iy * nx
+    kernels = torch.zeros(W.shape[0], 2 * N + 1, 2 * N + 1, dtype=torch.float64, device=a.device)
+    kernels[:, iy + N, ix + N] = W
+    interior = _correlate_valid(z.to(torch.float64).reshape(ny, nx), kernels).to(a.dtype)  # [#rows, ny - 2N, nx - 2N]
+
+    # The edge pixels, solved as `solve` does.
+    edge_idx = torch.nonzero(~is_interior)[:, 0]
+    edge_neighbors = edge_idx.unsqueeze(-1) + stencils[point_to_stencil[edge_idx]]  # [#edge, #k]
+    b = torch.einsum("nk,nki->ni", z[edge_neighbors], c[point_to_stencil[edge_idx]].to(z.dtype))
+    edge_sol = torch.linalg.solve(a[edge_idx], b)  # [#edge, #rows]
+
+    # Assemble the two, out of place so that autograd can follow.
+    sol = torch.zeros(ny * nx, W.shape[0], dtype=a.dtype, device=a.device)
+    interior_idx = torch.nonzero(is_interior)[:, 0]  # in C order, as the rows of the interior block are
+    sol = sol.index_put((interior_idx,), interior.reshape(W.shape[0], -1).T)
+    sol = sol.index_put((edge_idx,), edge_sol)
+    return _postprocess(sol, scale, zmax, shape)
