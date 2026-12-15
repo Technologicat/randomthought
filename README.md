@@ -227,6 +227,8 @@ Best test ELBO over 200 epochs, and the shares:
 
 Nearly all of the difference is the observation model. On top of it, the cyclical learning rate and the architecture add 88.7 nats at 2D and 25.5 at 20D; the architecture's share is the larger of the two, and larger at 2D than at 20D.
 
+After the observation model, the latent dimension matters most, more than the learning rate and the architecture together. Going from 2D to 20D adds 228.0 nats on rung B, 220.8 on rung C and 164.7 on the full rung, and it overlaps with what the architecture buys: the architecture's share is +75.5 at 2D but only +19.5 at 20D. The development path, improving the model at 2D and raising the latent dimension at the end, gains 240.2 nats from rung C at 2D to the full rung at 20D, about a third of it from the architecture and the rest from the latent dimension.
+
 The ladder does not separate the architecture's own ingredients. During the original development, the impression was that adding depth helped more than adding channels, up to the four convolution stacks of variant 11, after which more channels would have helped more. That was not measured.
 
 Two caveats. First, *B − A is not a gain on a common scale*: rung A trains and is tested on images binarized to {0, 1}, under a discrete likelihood, while rung B uses the grayscale images, under a continuous density. The figure is what the continuous Bernoulli buys on this data, as against the classical setup. Second, *each rung is a single run*, so differences of a few nats are within run-to-run variation. The trained models, their ELBO histories and how they were run are recorded in [`runs/2026-12-15-ladder/`](runs/2026-12-15-ladder/).
