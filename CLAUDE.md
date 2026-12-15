@@ -1,0 +1,49 @@
+# randomthought
+
+Research code: a test bench for CVAE ideas from the literature (`cvae.py`, `resnet.py`, `clr.py`, trained on
+MNIST by `demo/main.py`), and a GPU-accelerated WLSQM differentiator for images (`differentiate.py` and its
+helpers). The README's PDE accelerator is the motivation, not the contents.
+
+**The port from TensorFlow to PyTorch is in progress**: `briefs/pytorch-port-brief.md` holds the plan, the
+decisions and the order of work. A module that still imports TensorFlow is not yet ported, and
+`randomthought/__init__.py` re-exports only the ported ones.
+
+## Setup
+
+```bash
+pdm config venv.in_project true
+pdm use -f /usr/bin/python3.15
+pdm install -G :all          # the library editable, the `viz` and `demo` extras, and the dev tools
+```
+
+**The lockfile targets Python 3.15 only** (`pdm lock -G :all --python=">=3.15"`; add `--update-reuse` after a
+dependency edit). A lock spanning the whole supported range, 3.11–3.15, has to pick versions that still support
+3.11, and numpy 2.4 and its SciPy have no 3.15 wheels, so the 3.15 venv would build them from source. Nothing
+else reads the lock: CI installs with pip and resolves fresh for each Python.
+
+**PyPI's torch wheel for Linux bundles CUDA** (`+cu132` for torch 2.15), and runs on the 580 driver here. CI
+takes torch from PyTorch's CPU index instead, so a runner does not download several GB of CUDA libraries it
+cannot use; see the comment in `.github/workflows/ci.yml`.
+
+## Checks
+
+```bash
+ruff check . --ignore SIM103          # what CI enforces
+ruff check . --select SIM103          # CI's advisory pass
+flake8 --config ~/.config/flake8 randomthought demo tests
+pytest
+```
+
+## Tests and their oracles
+
+- **The differentiator against calculus**: exact derivatives of test functions built with SymPy.
+- **The CVAE against its own trained weights**: `reference-run/` holds the trained 20D model and its per-epoch
+  ELBO history (contents and provenance in the brief, under *The reference run*). It is gitignored, kept beside
+  the code on each dev machine, so tests that need it are marked `reference` and skip where it is absent, as in
+  CI. A test that needs a CUDA GPU is marked `gpu` and skips without one.
+
+## Training runs
+
+A full run is hours on a laptop GPU. Which machine, and when, is the maintainer's call: the GPUs' rules (clock
+caps for fan noise, which machine is free) live in the hardware notes of the dotclaude repo, not here. Outputs go
+in `demo/output/`, which is gitignored.

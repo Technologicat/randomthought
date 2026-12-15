@@ -1,0 +1,64 @@
+# Lint, and run the test suite across the supported Python versions.
+#
+# Customized for randomthought: pure Python on PyTorch, installed with pip rather than PDM, so that torch comes
+# from PyTorch's CPU wheel index. `pdm install` would take PyPI's Linux wheel, which pulls in several GB of CUDA
+# libraries that a runner without a GPU cannot use. The CPU index has Linux, macOS and Windows wheels, so the
+# install is the same on every OS. No publish job: randomthought is not released on PyPI.
+
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash        # consistent shell across OSes
+    strategy:
+      fail-fast: false
+      matrix:
+        # Full CPython matrix on Linux; the newest stable CPython also on macOS and Windows, where torch's
+        # CPU kernels are different builds. No PyPy: torch has no PyPy wheels.
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - os: macos-latest
+            python-version: "3.15"
+          - os: windows-latest
+            python-version: "3.15"
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ matrix.python-version }}
+        # Lets a Python at alpha/beta/rc resolve: the setup-python manifest marks
+        # prereleases unstable, so without this a bare version such as "3.16" resolves
+        # to nothing. A no-op wherever a stable release exists, so it stays in for good
+        # rather than being added and removed around each new Python.
+        allow-prereleases: true
+    - name: Install dependencies
+      run: |
+        # pip 25.1 and later read PEP 735 dependency groups (`--group`), so the dev group in pyproject.toml
+        # is the one list of test dependencies. Torch goes first, from the CPU index; the editable install
+        # then finds it already satisfied.
+        python -m pip install --upgrade pip
+        pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+        pip install -e ".[viz,demo]" --group dev
+    - name: Lint with ruff
+      run: ruff check . --ignore SIM103
+    - name: Lint advisories (non-blocking)
+      run: ruff check . --select SIM103 || true
+    - name: Run tests
+      run: pytest tests/ -v

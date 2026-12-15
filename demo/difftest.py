@@ -502,7 +502,7 @@ def main():
         all_axes = []
         for idx, key in enumerate(coeffs_full.keys(), start=1):
             ax = fig.add_subplot(3, 3, idx, projection="3d")
-            surf = ax.plot_surface(X_for_dZ, Y_for_dZ, dZ[coeffs_full[key]])  # noqa: F841: yeah, `surf` is not used.
+            surf = ax.plot_surface(X_for_dZ, Y_for_dZ, dZ[coeffs_full[key]])  # noqa: F841 -- `surf` is not used
             ax.set_xlabel("x")
             ax.set_ylabel("y")
             ax.set_zlabel("z")
@@ -538,7 +538,7 @@ def main():
         print(f"    max absolute l1 error dxdy (refitted) = {max_l1_error:0.3g}")
 
         ax3 = fig.add_subplot(3, 3, 9, projection="3d")
-        surf = ax3.plot_surface(X_for_dZ2, Y_for_dZ2, d2zdy2)  # noqa: F841: yeah, `surf` is not used.
+        surf = ax3.plot_surface(X_for_dZ2, Y_for_dZ2, d2zdy2)  # noqa: F841 -- `surf` is not used
         ax3.set_xlabel("x")
         ax3.set_ylabel("y")
         ax3.set_zlabel("z")

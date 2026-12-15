@@ -1,3 +1,36 @@
 # The reference CVAE run from before the split from extrafeathers: trained weights and ELBO history,
 # kept beside the code on each dev machine but too large to track.
 /reference-run/
+
+# Output of the demos: trained models, ELBO histories, figures.
+/demo/output/
+
+# Datasets downloaded by the demos and tests (MNIST).
+/data/
+
+# Local non-tracked scratch area.
+00_stuff/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# PDM
+.pdm-python
+.pdm-build/
+# local dev interpreter pin; lockfile + requires-python cover reproducibility
+.python-version
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
