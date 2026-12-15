@@ -39,8 +39,9 @@ packaged like the rest of the fleet, with its results reproduced rather than inh
   with the schedule tuned for it, and the README says so.
 - **The original 20D training took 1.5–4.5 h on a laptop RTX 3070 Ti**, as Juha recalls the order of magnitude.
 - **Training runs on the work machine's internal dGPU, clock-capped for fan noise.** The eGPU is with the voice lab
-  for about a week. The local AI server is not an option: in the voice lab it trained about 19× slower than
-  the desktop 4090. The machine-level rules (caps, a night mode) live in dotclaude, not in this project.
+  for about a week. The machine-level rules (the clock caps) live in dotclaude, not in this project.
+- **The local AI server is worth one timing run**, as a test of AMD support as much as of speed. In the voice
+  lab it trained about 19× slower than the desktop 4090, but this workload has not been measured there.
 - **Mixed precision is chosen by measurement**: fp16 with a gradient scaler, bf16 and TF32, on a short run,
   fastest wins. Every card in use has bf16. The ELBO, and the continuous Bernoulli log-normalizer above all,
   stay in fp32 outside autocast.
