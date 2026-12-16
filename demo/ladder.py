@@ -11,10 +11,15 @@ Each rung changes one thing from the rung before, so each difference in test ELB
 The cyclical schedule's bounds are the ones tuned for each variant (see `main.py`), so `full − C` measures the
 architecture work together with the schedule tuned for it. Every rung trains at latent dimension 2 and 20.
 
+Then the variant sweep divides `full − C` among the steps between: variants 1 to 10 at latent dimension 2, each
+with the continuous Bernoulli and its own cyclical schedule, so that only the variant changes. These runs are named
+`v1-2` to `v10-2`; rung C is variant 0, and the full rung variant 11.
+
 From the top-level `randomthought` directory:
 
     python -m demo.ladder              # every run not yet completed, one after another
     python -m demo.ladder A-2 B-20     # just these
+    python -m demo.ladder v1-2 v2-2    # or these, from the variant sweep
 
 Each run goes in `demo/output/ladder/<rung>-<latent_dim>/`, with its console output in `train.log` there. A run
 whose `model/final.pt` exists is complete, and is skipped. The figures are written to disk only (the Agg backend).
@@ -30,13 +35,20 @@ rungs = {"A": ["--variant", "0", "--observation-model", "discrete_bernoulli", "-
          "C": ["--variant", "0", "--observation-model", "continuous_bernoulli"],
          "full": ["--variant", "11", "--observation-model", "continuous_bernoulli"]}
 latent_dims = (2, 20)
+sweep_variants = range(1, 11)  # the variants between rung C's (0) and the full rung's (11)
+sweep_latent_dim = 2
 output_root = pathlib.Path("demo/output/ladder")
 
 def runs():
-    """`{name: command-line arguments for demo.main}`, in the ladder's order."""
-    return {f"{rung}-{latent_dim}": [*args, "--latent-dim", str(latent_dim),
-                                     "--output-dir", str(output_root / f"{rung}-{latent_dim}")]
-            for rung, args in rungs.items() for latent_dim in latent_dims}
+    """`{name: command-line arguments for demo.main}`: the ladder's rungs, then the variant sweep."""
+    def run(name, args, latent_dim):
+        return name, [*args, "--latent-dim", str(latent_dim), "--output-dir", str(output_root / name)]
+    ladder = [run(f"{rung}-{latent_dim}", args, latent_dim)
+              for rung, args in rungs.items() for latent_dim in latent_dims]
+    sweep = [run(f"v{variant}-{sweep_latent_dim}",
+                 ["--variant", str(variant), "--observation-model", "continuous_bernoulli"], sweep_latent_dim)
+             for variant in sweep_variants]
+    return dict(ladder + sweep)
 
 def main(names):
     all_runs = runs()
