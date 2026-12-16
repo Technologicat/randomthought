@@ -637,7 +637,14 @@ python -m demo.difftest2    # autodifferentiation through the differentiator, fo
 
 PyPI's PyTorch wheels for Linux bundle the CUDA libraries they need, so a working NVIDIA driver is the only other requirement. `python -c "import torch; print(torch.cuda.is_available())"` tells whether PyTorch sees the GPU.
 
-On AMD GPUs, PyTorch has ROCm builds for Linux, installed from [PyTorch's own package index](https://pytorch.org/get-started/locally/). They present the GPU through the same `torch.cuda` interface, so the code should run unchanged, but this is not tested yet.
+On AMD GPUs, PyTorch has ROCm builds for Linux, installed from [PyTorch's own package index](https://pytorch.org/get-started/locally/). They present the GPU through the same `torch.cuda` interface, and the code runs unchanged: on a Radeon 8060S (`gfx1151`), with PyTorch 2.15.0 for ROCm 10.0, all the tests pass, those that need the GPU included. The ROCm build carries its own runtime libraries, so no system-wide ROCm install is needed. In a fresh virtual environment, install PyTorch first, and then the project:
+
+```bash
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm10.0
+python -m pip install ".[viz,demo]"
+```
+
+On that GPU, a training step of the CVAE (variant 11, latent dimension 20, batch 512) took 426 ms in `float32`, 340 ms in `bfloat16` and 260 ms in `float16` with a gradient scaler, so there `float16` is the faster choice for `amp_dtype` in [`demo/main.py`](demo/main.py).
 
 
 ## License

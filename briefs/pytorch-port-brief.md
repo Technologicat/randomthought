@@ -177,6 +177,10 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    *Done 2026-12-16*, recorded in `runs/2026-12-16-variant-sweep/`: variant 1 gives 43.7 of the 75.5 nats, variant
    7 reaches variant 11's test ELBO, and variants 8–11 close the train–test gap without raising the test ELBO.
    The ladder driver now retries a run whose loss went NaN or whose training got stuck.
+   *The AMD timing run is done too* (2026-12-16), on the local AI server's Radeon 8060S (`gfx1151`): PyTorch 2.15.0
+   for ROCm 10.0 runs the code unchanged, all 174 tests passing, the GPU tests and the MNIST reference check
+   included. A training step took 426 ms in float32, 340 in bfloat16 and 260 in float16, 3.9–5.1× the 4090
+   Laptop's; recorded in the README's GPU section.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation. With that, the
    port is done: say so in the dotclaude repo's `CLAUDE.md` (Juha, 2026-12-15).
    *Done 2026-12-16, and with it the port* (Juha, 2026-12-16). The variant sweep and the AMD timing run, above,
