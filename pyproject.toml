@@ -91,6 +91,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]           # the demos are tested too, and `demo` is not part of the installed package
 markers = [
     "dataset: downloads a dataset (MNIST) into `data/`. Deselected in CI with `-m \"not dataset\"`; run locally by default.",
     "gpu: needs a CUDA GPU; skipped where there is none",

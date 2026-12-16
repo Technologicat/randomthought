@@ -23,6 +23,11 @@ From the top-level `randomthought` directory:
 
 Each run goes in `demo/output/ladder/<rung>-<latent_dim>/`, with its console output in `train.log` there. A run
 whose `model/final.pt` exists is complete, and is skipped. The figures are written to disk only (the Agg backend).
+
+Some variants can be unlucky with their random initialization, and then the loss becomes NaN early in training,
+which stops the run (see `main.py`). Such a run is tried again with a fresh initialization, up to `max_attempts`
+times in all, and each failed attempt's log is kept as `<run>.attempt<k>.log` beside the run's directory. Any
+other failure stops the ladder.
 """
 
 import os
@@ -38,6 +43,7 @@ latent_dims = (2, 20)
 sweep_variants = range(1, 11)  # the variants between rung C's (0) and the full rung's (11)
 sweep_latent_dim = 2
 output_root = pathlib.Path("demo/output/ladder")
+max_attempts = 3
 
 def runs():
     """`{name: command-line arguments for demo.main}`: the ladder's rungs, then the variant sweep."""
@@ -65,12 +71,20 @@ def main(names):
         # `main.py` clears its output directory at the start, so the log goes beside it until the run is done.
         log_path = output_root / f"{name}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        print(f"{name}: training; log in {log_path}", flush=True)
-        with open(log_path, "w") as log:
-            status = subprocess.run([sys.executable, "-m", "demo.main", *args], stdout=log, stderr=subprocess.STDOUT,
-                                    env={**os.environ, "MPLBACKEND": "Agg", "PYTHONFAULTHANDLER": "1"}).returncode
-        if status != 0:
-            sys.exit(f"{name}: failed with exit status {status}; see {log_path}")
+        for attempt in range(1, max_attempts + 1):
+            print(f"{name}: training, attempt {attempt}; log in {log_path}", flush=True)
+            with open(log_path, "w") as log:
+                status = subprocess.run([sys.executable, "-m", "demo.main", *args], stdout=log, stderr=subprocess.STDOUT,
+                                        env={**os.environ, "MPLBACKEND": "Agg", "PYTHONFAULTHANDLER": "1"}).returncode
+            if status == 0:
+                break
+            if "loss became NaN" not in log_path.read_text(errors="replace"):
+                sys.exit(f"{name}: failed with exit status {status}; see {log_path}")
+            failed_log = output_root / f"{name}.attempt{attempt}.log"
+            log_path.rename(failed_log)
+            print(f"{name}: the loss became NaN; log kept as {failed_log}", flush=True)
+        else:
+            sys.exit(f"{name}: the loss became NaN in all {max_attempts} attempts")
         log_path.rename(output_dir / "train.log")
         print(f"{name}: done", flush=True)
 
