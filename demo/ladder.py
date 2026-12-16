@@ -24,16 +24,23 @@ From the top-level `randomthought` directory:
 Each run goes in `demo/output/ladder/<rung>-<latent_dim>/`, with its console output in `train.log` there. A run
 whose `model/final.pt` exists is complete, and is skipped. The figures are written to disk only (the Agg backend).
 
-Some variants can be unlucky with their random initialization, and then the loss becomes NaN early in training,
-which stops the run (see `main.py`). Such a run is tried again with a fresh initialization, up to `max_attempts`
-times in all, and each failed attempt's log is kept as `<run>.attempt<k>.log` beside the run's directory. Any
-other failure stops the ladder.
+Some variants can be unlucky with their random initialization, in either of two ways that `main.py` describes:
+the loss becomes NaN early in training, which stops the run, or the training gets stuck, with the test ELBO flat
+and every reconstruction blank. Such a run is tried again with a fresh initialization, up to `max_attempts` times
+in all, and each failed attempt's log is kept beside the run's directory as `<run>.attempt<k>.log`. Any other
+failure stops the ladder.
+
+A run counts as stuck when its test ELBO spans less than `stuck_range` nats over epochs `stuck_epochs`. On
+2026-12-16, a stuck run of variant 5 spanned 0.04 nats over epochs 6–10, and the eighteen runs that trained,
+across every rung and both latent dimensions, at least 13.
 """
 
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import time
 
 rungs = {"A": ["--variant", "0", "--observation-model", "discrete_bernoulli", "--learning-rate", "1e-4"],
          "B": ["--variant", "0", "--observation-model", "continuous_bernoulli", "--learning-rate", "1e-4"],
@@ -44,6 +51,9 @@ sweep_variants = range(1, 11)  # the variants between rung C's (0) and the full 
 sweep_latent_dim = 2
 output_root = pathlib.Path("demo/output/ladder")
 max_attempts = 3
+stuck_epochs = (6, 10)  # first and last epoch of the window, counting from 1
+stuck_range = 1.0  # nats
+poll_interval = 15.0  # seconds between looks at a running run's log
 
 def runs():
     """`{name: command-line arguments for demo.main}`: the ladder's rungs, then the variant sweep."""
@@ -55,6 +65,43 @@ def runs():
                  ["--variant", str(variant), "--observation-model", "continuous_bernoulli"], sweep_latent_dim)
              for variant in sweep_variants]
     return dict(ladder + sweep)
+
+def test_elbos(log_text):
+    """The test ELBO of each epoch, from a `demo.main` console log."""
+    return [float(x) for x in re.findall(r"test (-?[0-9.eE+-]+);", log_text)]
+
+def is_stuck(elbos):
+    """Whether a run's test ELBOs, so far, show it stuck: flat to within `stuck_range` over `stuck_epochs`."""
+    first, last = stuck_epochs
+    if len(elbos) < last:
+        return False
+    window = elbos[first - 1:last]
+    return max(window) - min(window) < stuck_range
+
+def train(args, log_path):
+    """Run `demo.main` with `args`, its console output to `log_path`.
+
+    Returns `"done"`, `"nan"` (the loss became NaN), `"stuck"` (stopped, by `is_stuck`), or `"failed"`.
+    """
+    with open(log_path, "w") as log:
+        process = subprocess.Popen([sys.executable, "-m", "demo.main", *args], stdout=log, stderr=subprocess.STDOUT,
+                                   env={**os.environ, "MPLBACKEND": "Agg", "PYTHONFAULTHANDLER": "1"})
+        checked = False
+        while process.poll() is None:
+            time.sleep(poll_interval)
+            if not checked:
+                elbos = test_elbos(log_path.read_text(errors="replace"))
+                if len(elbos) >= stuck_epochs[1]:
+                    checked = True
+                    if is_stuck(elbos):
+                        process.terminate()
+                        process.wait()
+                        return "stuck"
+    if process.returncode == 0:
+        return "done"
+    if "loss became NaN" in log_path.read_text(errors="replace"):
+        return "nan"
+    return "failed"
 
 def main(names):
     all_runs = runs()
@@ -71,20 +118,19 @@ def main(names):
         # `main.py` clears its output directory at the start, so the log goes beside it until the run is done.
         log_path = output_root / f"{name}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        reasons = {"nan": "the loss became NaN", "stuck": "the training got stuck"}
         for attempt in range(1, max_attempts + 1):
             print(f"{name}: training, attempt {attempt}; log in {log_path}", flush=True)
-            with open(log_path, "w") as log:
-                status = subprocess.run([sys.executable, "-m", "demo.main", *args], stdout=log, stderr=subprocess.STDOUT,
-                                        env={**os.environ, "MPLBACKEND": "Agg", "PYTHONFAULTHANDLER": "1"}).returncode
-            if status == 0:
+            outcome = train(args, log_path)
+            if outcome == "done":
                 break
-            if "loss became NaN" not in log_path.read_text(errors="replace"):
-                sys.exit(f"{name}: failed with exit status {status}; see {log_path}")
+            if outcome == "failed":
+                sys.exit(f"{name}: failed; see {log_path}")
             failed_log = output_root / f"{name}.attempt{attempt}.log"
             log_path.rename(failed_log)
-            print(f"{name}: the loss became NaN; log kept as {failed_log}", flush=True)
+            print(f"{name}: {reasons[outcome]}; log kept as {failed_log}", flush=True)
         else:
-            sys.exit(f"{name}: the loss became NaN in all {max_attempts} attempts")
+            sys.exit(f"{name}: unlucky in all {max_attempts} attempts; logs kept as {name}.attempt<k>.log")
         log_path.rename(output_dir / "train.log")
         print(f"{name}: done", flush=True)
 
