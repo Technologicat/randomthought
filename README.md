@@ -611,7 +611,7 @@ Each epoch, it prints the training and test ELBO, and writes into `demo/output/v
 
 At the end, the best epoch's figures are copied to `*_final.png` and its model to `model/final.pt`, and an empty file named like `00_best_is_epoch_160_with_ELBO_1525.txt` says which epoch that was.
 
-The figures are also shown in windows during training; for a run without them, set `MPLBACKEND=Agg`. While the training runs, it serves a REPL, to which `python -m unpythonic.net.client localhost` connects, with the training module available as `main`. On a laptop RTX 4090, in bfloat16, variant 11 trains in about an hour, variant 0 in minutes. Mixed precision is the `amp_dtype` setting in [`demo/main.py`](demo/main.py).
+The figures are also shown in windows during training; for a run without them, set `MPLBACKEND=Agg`. While the training runs, it serves a REPL, to which `python -m unpythonic.net.client localhost` connects, with the training module available as `main`. On a laptop RTX 4090, in bfloat16, variant 11 trains in about an hour, variant 0 in minutes. Mixed precision is the `amp_dtype` setting in [`demo/main.py`](demo/main.py), and `python -m demo.precision` times a training step under each option, to choose it for a GPU.
 
 To train the [ablation ladder](#what-each-improvement-contributes), `python -m demo.ladder`. It trains each run not yet completed into `demo/output/ladder/<rung>-<latent_dim>/`, so a ladder that was stopped resumes from the first unfinished run.
 

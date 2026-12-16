@@ -17,8 +17,10 @@ ratio (enabling TF32 sped it up by only 5%); and the CVAE's components may suit 
 lab's. Running the same precision benchmark on the desktop 4090 settles the first; a profile of a training step on
 each card, the other two.
 
-The benchmark times 100 training steps under each of float32, TF32, bfloat16 and float16 with a gradient scaler,
-after a warm-up; its numbers for the two cards measured so far are in the README's GPU section and in `demo/main.py`.
+The benchmark is `python -m demo.precision`. Its numbers for the two cards measured so far are in the README's GPU
+section and in `demo/main.py`; the 4090 Laptop's were taken with its clock uncapped. Under the work machine's usual
+1 GHz cap, its steps take about 35% longer (float16: 90.7 ms against 66.7, 2026-12-16), so note the cap with any
+new measurement.
 
 ## Sample the CVAE from a smoothed aggregate posterior
 
