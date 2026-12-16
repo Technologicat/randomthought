@@ -1,0 +1,989 @@
+__main__: variant 5, latent_dim 2, continuous_bernoulli, learning rate cyclical 0.0001 ... 0.002, 200 epochs, output in demo/output/ladder/v5-2/
+__main__: Device: cuda; mixed precision: torch.bfloat16
+/home/jje/Documents/koodit/randomthought/demo/main.py:311: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown
+  plt.show()
+CVAE(
+  (encoder): Encoder(
+    (cnn): Sequential(
+      (0): ConvolutionBlock2D(
+        (conv1): Conv2D(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2D(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2D(
+          (activation): Identity()
+        )
+        (downsample): AveragePooling2D()
+        (compat): Conv2D(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+      (1): IdentityBlock2D(
+        (conv1): Conv2D(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2D(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2D(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+      (2): IdentityBlock2D(
+        (conv1): Conv2D(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2D(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2D(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+      (3): ConvolutionBlock2D(
+        (conv1): Conv2D(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2D(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2D(
+          (activation): Identity()
+        )
+        (downsample): AveragePooling2D()
+        (compat): Conv2D(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+      (4): IdentityBlock2D(
+        (conv1): Conv2D(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2D(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2D(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+      (5): IdentityBlock2D(
+        (conv1): Conv2D(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2D(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2D(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+    )
+    (z_mean): Dense(
+      (activation): Identity()
+    )
+    (z_log_var): Dense(
+      (activation): Identity()
+    )
+  )
+  (decoder): Decoder(
+    (dense): Dense(
+      (activation): Identity()
+    )
+    (act): PReLU()
+    (layers): ModuleList(
+      (0-1): 2 x IdentityBlockTranspose2D(
+        (conv1): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+      (2): ConvolutionBlockTranspose2D(
+        (conv1): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (compat): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (upsample): UpSampling2D()
+        (act3): ReLU()
+      )
+      (3-4): 2 x IdentityBlockTranspose2D(
+        (conv1): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act3): ReLU()
+      )
+      (5): ConvolutionBlockTranspose2D(
+        (conv1): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act1): PReLU()
+        (conv2): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (act2): PReLU()
+        (conv3): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (compat): Conv2DTranspose(
+          (activation): Identity()
+        )
+        (upsample): UpSampling2D()
+        (act3): Identity()
+      )
+    )
+  )
+)
+Parameters: encoder 106,036, decoder 75,986
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.28965s.
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.259958s.
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256614s.
+Epoch: 1 [best 1 @ ELBO 1179.24], LR 0.0001 ... 0.00105, ELBO train 946.099, test 1179.24; GL 0, P5 0; opt. steps 118 (this epoch 118).
+Epoch walltime 5.28s (train 3.14s, test 0.231s, plot 1.9s, save 0.00816s); elapsed 5 seconds, ETA 17:31, total 17:36
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256757s.
+Epoch: 2 [best 2 @ ELBO 1245.77], LR 0.00105 ... 0.002, ELBO train 1217.4, test 1245.77; GL 0, P5 0.111426; opt. steps 236 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.00478s); elapsed 10 seconds, ETA 16:32, total 16:42
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256432s.
+Epoch: 3 [best 3 @ ELBO 1268.36], LR 0.002 ... 0.00105, ELBO train 1260.01, test 1268.36; GL 0, P5 0.0943157; opt. steps 354 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.23s, plot 1.84s, save 0.00481s); elapsed 14 seconds, ETA 16:10, total 16:25
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255004s.
+Epoch: 4 [best 4 @ ELBO 1278.73], LR 0.00105 ... 0.0001, ELBO train 1276.57, test 1278.73; GL 0, P5 0.0795484; opt. steps 472 (this epoch 118).
+Epoch walltime 4.74s (train 2.66s, test 0.23s, plot 1.84s, save 0.00475s); elapsed 19 seconds, ETA 15:56, total 16:15
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.254954s.
+Epoch: 5 [best 4 @ ELBO 1278.73], LR 0.0001 ... 0.000955, ELBO train 1279.94, test 1271.61; GL 0.00556346, P5 0.0655777; opt. steps 590 (this epoch 118).
+Epoch walltime 4.72s (train 2.66s, test 0.23s, plot 1.83s, save 0.00462s); elapsed 24 seconds, ETA 15:45, total 16:09
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.254861s.
+Epoch: 6 [best 4 @ ELBO 1278.73], LR 0.000955 ... 0.00181, ELBO train 1274.59, test 1271.45; GL 0.00569033, P5 0.0142478; opt. steps 708 (this epoch 118).
+Epoch walltime 4.73s (train 2.66s, test 0.23s, plot 1.83s, save 0.0048s); elapsed 28 seconds, ETA 15:36, total 16:05
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255229s.
+Epoch: 7 [best 7 @ ELBO 1291.13], LR 0.00181 ... 0.000955, ELBO train 1284.75, test 1291.13; GL 0, P5 0.0074532; opt. steps 826 (this epoch 118).
+Epoch walltime 4.77s (train 2.66s, test 0.23s, plot 1.87s, save 0.00471s); elapsed 33 seconds, ETA 15:30, total 16:03
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255252s.
+Epoch: 8 [best 8 @ ELBO 1296.55], LR 0.000955 ... 0.0001, ELBO train 1296.44, test 1296.55; GL 0, P5 0.0107889; opt. steps 944 (this epoch 118).
+Epoch walltime 4.78s (train 2.66s, test 0.23s, plot 1.89s, save 0.00476s); elapsed 38 seconds, ETA 15:24, total 16:02
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255215s.
+Epoch: 9 [best 8 @ ELBO 1296.55], LR 0.0001 ... 0.0008695, ELBO train 1298.03, test 1291.09; GL 0.0042134, P5 0.00869266; opt. steps 1062 (this epoch 118).
+Epoch walltime 4.76s (train 2.66s, test 0.23s, plot 1.87s, save 0.00463s); elapsed 43 seconds, ETA 15:18, total 16:01
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255458s.
+Epoch: 10 [best 8 @ ELBO 1296.55], LR 0.0008695 ... 0.001639, ELBO train 1291.65, test 1291.03; GL 0.00426113, P5 0.00688784; opt. steps 1180 (this epoch 118).
+Epoch walltime 4.83s (train 2.66s, test 0.23s, plot 1.93s, save 0.00556s); elapsed 48 seconds, ETA 15:14, total 16:02
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25521s.
+Epoch: 11 [best 11 @ ELBO 1299.18], LR 0.001639 ... 0.0008695, ELBO train 1296.11, test 1299.18; GL 0, P5 0.00357324; opt. steps 1298 (this epoch 118).
+Epoch walltime 4.72s (train 2.66s, test 0.23s, plot 1.82s, save 0.00461s); elapsed 52 seconds, ETA 14:58, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255271s.
+Epoch: 12 [best 12 @ ELBO 1305.51], LR 0.0008695 ... 0.0001, ELBO train 1305.91, test 1305.51; GL 0, P5 0.00633934; opt. steps 1416 (this epoch 118).
+Epoch walltime 4.75s (train 2.66s, test 0.23s, plot 1.85s, save 0.00502s); elapsed 57 seconds, ETA 14:54, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255241s.
+Epoch: 13 [best 12 @ ELBO 1305.51], LR 0.0001 ... 0.00079255, ELBO train 1307.89, test 1301.57; GL 0.00301765, P5 0.0060977; opt. steps 1534 (this epoch 118).
+Epoch walltime 4.73s (train 2.66s, test 0.23s, plot 1.84s, save 0.0048s); elapsed 01:02, ETA 14:49, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255318s.
+Epoch: 14 [best 12 @ ELBO 1305.51], LR 0.00079255 ... 0.0014851, ELBO train 1301.21, test 1283.66; GL 0.0167408, P5 0.00561211; opt. steps 1652 (this epoch 118).
+Epoch walltime 4.75s (train 2.66s, test 0.23s, plot 1.86s, save 0.00513s); elapsed 01:07, ETA 14:44, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.254755s.
+Epoch: 15 [best 15 @ ELBO 1306.38], LR 0.0014851 ... 0.00079255, ELBO train 1302.65, test 1306.38; GL 0, P5 0.00392988; opt. steps 1770 (this epoch 118).
+Epoch walltime 4.75s (train 2.66s, test 0.23s, plot 1.85s, save 0.00476s); elapsed 01:11, ETA 14:40, total 15:52
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255113s.
+Epoch: 16 [best 16 @ ELBO 1311.4], LR 0.00079255 ... 0.0001, ELBO train 1312.23, test 1311.4; GL 0, P5 0.0047618; opt. steps 1888 (this epoch 118).
+Epoch walltime 4.77s (train 2.66s, test 0.23s, plot 1.87s, save 0.00509s); elapsed 01:16, ETA 14:36, total 15:52
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.254574s.
+Epoch: 17 [best 16 @ ELBO 1311.4], LR 0.0001 ... 0.000723295, ELBO train 1313.87, test 1308.84; GL 0.00194611, P5 0.00479241; opt. steps 2006 (this epoch 118).
+Epoch walltime 4.78s (train 2.66s, test 0.23s, plot 1.89s, save 0.00481s); elapsed 01:21, ETA 14:31, total 15:53
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.254983s.
+Epoch: 18 [best 16 @ ELBO 1311.4], LR 0.000723295 ... 0.00134659, ELBO train 1307.63, test 1304.07; GL 0.00558301, P5 0.0048321; opt. steps 2124 (this epoch 118).
+Epoch walltime 4.76s (train 2.66s, test 0.23s, plot 1.86s, save 0.00495s); elapsed 01:26, ETA 14:26, total 15:52
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253783s.
+Epoch: 19 [best 16 @ ELBO 1311.4], LR 0.00134659 ... 0.000723295, ELBO train 1308.07, test 1311; GL 0.000303455, P5 0.00378776; opt. steps 2242 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.229s, plot 1.84s, save 0.00465s); elapsed 01:30, ETA 14:21, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.254115s.
+Epoch: 20 [best 20 @ ELBO 1315.49], LR 0.000723295 ... 0.0001, ELBO train 1316.59, test 1315.49; GL 0, P5 0.00373269; opt. steps 2360 (this epoch 118).
+Epoch walltime 4.75s (train 2.65s, test 0.229s, plot 1.86s, save 0.00477s); elapsed 01:35, ETA 14:14, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253812s.
+Epoch: 21 [best 20 @ ELBO 1315.49], LR 0.0001 ... 0.000660966, ELBO train 1318.36, test 1313.72; GL 0.00134404, P5 0.00413732; opt. steps 2478 (this epoch 118).
+Epoch walltime 4.78s (train 2.65s, test 0.229s, plot 1.9s, save 0.00474s); elapsed 01:40, ETA 14:11, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.254099s.
+Epoch: 22 [best 20 @ ELBO 1315.49], LR 0.000660966 ... 0.00122193, ELBO train 1312.15, test 1304.48; GL 0.00836859, P5 0.00439795; opt. steps 2596 (this epoch 118).
+Epoch walltime 4.72s (train 2.65s, test 0.228s, plot 1.84s, save 0.00469s); elapsed 01:45, ETA 14:05, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25372s.
+Epoch: 23 [best 20 @ ELBO 1315.49], LR 0.00122193 ... 0.000660966, ELBO train 1312.58, test 1314.18; GL 0.000992624, P5 0.00364721; opt. steps 2714 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.229s, plot 1.85s, save 0.00451s); elapsed 01:49, ETA 14:00, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253781s.
+Epoch: 24 [best 24 @ ELBO 1318.9], LR 0.000660966 ... 0.0001, ELBO train 1320.19, test 1318.9; GL 0, P5 0.00319443; opt. steps 2832 (this epoch 118).
+Epoch walltime 4.76s (train 2.65s, test 0.228s, plot 1.87s, save 0.00448s); elapsed 01:54, ETA 13:56, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253914s.
+Epoch: 25 [best 24 @ ELBO 1318.9], LR 0.0001 ... 0.000604869, ELBO train 1321.56, test 1316.72; GL 0.0016485, P5 0.00347392; opt. steps 2950 (this epoch 118).
+Epoch walltime 4.79s (train 2.65s, test 0.229s, plot 1.91s, save 0.00521s); elapsed 01:59, ETA 13:52, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253969s.
+Epoch: 26 [best 24 @ ELBO 1318.9], LR 0.000604869 ... 0.00110974, ELBO train 1316.24, test 1309.1; GL 0.00742975, P5 0.00379451; opt. steps 3068 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.228s, plot 1.85s, save 0.00458s); elapsed 02:04, ETA 13:46, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253807s.
+Epoch: 27 [best 24 @ ELBO 1318.9], LR 0.00110974 ... 0.000604869, ELBO train 1315.94, test 1316.55; GL 0.00177631, P5 0.00322019; opt. steps 3186 (this epoch 118).
+Epoch walltime 4.77s (train 2.65s, test 0.228s, plot 1.89s, save 0.00451s); elapsed 02:08, ETA 13:41, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253784s.
+Epoch: 28 [best 28 @ ELBO 1321.35], LR 0.000604869 ... 0.0001, ELBO train 1322.61, test 1321.35; GL 0, P5 0.00249433; opt. steps 3304 (this epoch 118).
+Epoch walltime 4.74s (train 2.65s, test 0.229s, plot 1.85s, save 0.00459s); elapsed 02:13, ETA 13:36, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253759s.
+Epoch: 29 [best 28 @ ELBO 1321.35], LR 0.0001 ... 0.000554382, ELBO train 1324.36, test 1316.85; GL 0.00340884, P5 0.00318521; opt. steps 3422 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.229s, plot 1.85s, save 0.00478s); elapsed 02:18, ETA 13:32, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253668s.
+Epoch: 30 [best 28 @ ELBO 1321.35], LR 0.000554382 ... 0.00100876, ELBO train 1318.5, test 1311.11; GL 0.00775038, P5 0.0036469; opt. steps 3540 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.228s, plot 1.85s, save 0.00524s); elapsed 02:23, ETA 13:27, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253111s.
+Epoch: 31 [best 28 @ ELBO 1321.35], LR 0.00100876 ... 0.000554382, ELBO train 1318.04, test 1318.4; GL 0.00223521, P5 0.00337516; opt. steps 3658 (this epoch 118).
+Epoch walltime 4.75s (train 2.65s, test 0.228s, plot 1.87s, save 0.0045s); elapsed 02:27, ETA 13:21, total 15:49
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253746s.
+Epoch: 32 [best 32 @ ELBO 1323.35], LR 0.000554382 ... 0.0001, ELBO train 1325.41, test 1323.35; GL 0, P5 0.00273543; opt. steps 3776 (this epoch 118).
+Epoch walltime 4.84s (train 2.65s, test 0.229s, plot 1.95s, save 0.0048s); elapsed 02:32, ETA 13:18, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253675s.
+Epoch: 33 [best 32 @ ELBO 1323.35], LR 0.0001 ... 0.000508944, ELBO train 1326.94, test 1321.39; GL 0.00148004, P5 0.00323263; opt. steps 3894 (this epoch 118).
+Epoch walltime 4.74s (train 2.65s, test 0.228s, plot 1.86s, save 0.00484s); elapsed 02:37, ETA 13:14, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25313s.
+Epoch: 34 [best 32 @ ELBO 1323.35], LR 0.000508944 ... 0.000917888, ELBO train 1322.08, test 1318.04; GL 0.00401618, P5 0.00357661; opt. steps 4012 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.229s, plot 1.85s, save 0.00487s); elapsed 02:42, ETA 13:09, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253942s.
+Epoch: 35 [best 32 @ ELBO 1323.35], LR 0.000917888 ... 0.000508944, ELBO train 1321.57, test 1320.66; GL 0.00203673, P5 0.00311431; opt. steps 4130 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.228s, plot 1.85s, save 0.00479s); elapsed 02:46, ETA 13:03, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253536s.
+Epoch: 36 [best 36 @ ELBO 1324.7], LR 0.000508944 ... 0.0001, ELBO train 1327.69, test 1324.7; GL 0, P5 0.00222629; opt. steps 4248 (this epoch 118).
+Epoch walltime 4.74s (train 2.65s, test 0.229s, plot 1.85s, save 0.00476s); elapsed 02:51, ETA 12:58, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253535s.
+Epoch: 37 [best 36 @ ELBO 1324.7], LR 0.0001 ... 0.000468049, ELBO train 1329.42, test 1322.81; GL 0.00142408, P5 0.00291943; opt. steps 4366 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.229s, plot 1.84s, save 0.00457s); elapsed 02:56, ETA 12:53, total 15:49
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253915s.
+Epoch: 38 [best 36 @ ELBO 1324.7], LR 0.000468049 ... 0.000836099, ELBO train 1323.55, test 1316.61; GL 0.00610685, P5 0.00342935; opt. steps 4484 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.229s, plot 1.85s, save 0.00499s); elapsed 03:01, ETA 12:48, total 15:49
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.252241s.
+Epoch: 39 [best 36 @ ELBO 1324.7], LR 0.000836099 ... 0.000468049, ELBO train 1323.42, test 1321.79; GL 0.00219068, P5 0.00322768; opt. steps 4602 (this epoch 118).
+Epoch walltime 4.76s (train 2.65s, test 0.229s, plot 1.87s, save 0.00482s); elapsed 03:05, ETA 12:44, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25368s.
+Epoch: 40 [best 40 @ ELBO 1326.76], LR 0.000468049 ... 0.0001, ELBO train 1329.8, test 1326.76; GL 0, P5 0.0022725; opt. steps 4720 (this epoch 118).
+Epoch walltime 4.72s (train 2.65s, test 0.229s, plot 1.84s, save 0.00448s); elapsed 03:10, ETA 12:39, total 15:49
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253313s.
+Epoch: 41 [best 40 @ ELBO 1326.76], LR 0.0001 ... 0.000431245, ELBO train 1331.02, test 1324.09; GL 0.00201714, P5 0.0026861; opt. steps 4838 (this epoch 118).
+Epoch walltime 4.78s (train 2.65s, test 0.228s, plot 1.9s, save 0.00496s); elapsed 03:15, ETA 12:35, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253688s.
+Epoch: 42 [best 40 @ ELBO 1326.76], LR 0.000431245 ... 0.000762489, ELBO train 1325.84, test 1318.72; GL 0.00606118, P5 0.00322353; opt. steps 4956 (this epoch 118).
+Epoch walltime 4.79s (train 2.65s, test 0.229s, plot 1.92s, save 0.0051s); elapsed 03:20, ETA 12:29, total 15:49
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253734s.
+Epoch: 43 [best 40 @ ELBO 1326.76], LR 0.000762489 ... 0.000431245, ELBO train 1325.41, test 1325.2; GL 0.00118044, P5 0.00294436; opt. steps 5074 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.228s, plot 1.85s, save 0.00476s); elapsed 03:24, ETA 12:24, total 15:49
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.252762s.
+Epoch: 44 [best 44 @ ELBO 1328.07], LR 0.000431245 ... 0.0001, ELBO train 1331.68, test 1328.07; GL 0, P5 0.00219968; opt. steps 5192 (this epoch 118).
+Epoch walltime 4.75s (train 2.65s, test 0.229s, plot 1.87s, save 0.00461s); elapsed 03:29, ETA 12:20, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253642s.
+Epoch: 45 [best 44 @ ELBO 1328.07], LR 0.0001 ... 0.00039812, ELBO train 1332.56, test 1326.37; GL 0.00128259, P5 0.00244613; opt. steps 5310 (this epoch 118).
+Epoch walltime 4.79s (train 2.65s, test 0.228s, plot 1.91s, save 0.00525s); elapsed 03:34, ETA 12:16, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253908s.
+Epoch: 46 [best 44 @ ELBO 1328.07], LR 0.00039812 ... 0.00069624, ELBO train 1327.04, test 1320.93; GL 0.0053821, P5 0.00304362; opt. steps 5428 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.228s, plot 1.85s, save 0.00457s); elapsed 03:39, ETA 12:12, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253497s.
+Epoch: 47 [best 44 @ ELBO 1328.07], LR 0.00069624 ... 0.00039812, ELBO train 1326.59, test 1325.66; GL 0.00181928, P5 0.00293188; opt. steps 5546 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.228s, plot 1.85s, save 0.00467s); elapsed 03:43, ETA 12:07, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253559s.
+Epoch: 48 [best 48 @ ELBO 1329.11], LR 0.00039812 ... 0.0001, ELBO train 1332.38, test 1329.11; GL 0, P5 0.00188581; opt. steps 5664 (this epoch 118).
+Epoch walltime 4.76s (train 2.65s, test 0.229s, plot 1.87s, save 0.00456s); elapsed 03:48, ETA 12:02, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253749s.
+Epoch: 49 [best 48 @ ELBO 1329.11], LR 0.0001 ... 0.000368308, ELBO train 1333.79, test 1327.35; GL 0.00131769, P5 0.00248737; opt. steps 5782 (this epoch 118).
+Epoch walltime 4.75s (train 2.65s, test 0.229s, plot 1.87s, save 0.00456s); elapsed 03:53, ETA 11:58, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253157s.
+Epoch: 50 [best 48 @ ELBO 1329.11], LR 0.000368308 ... 0.000636616, ELBO train 1329.47, test 1323.92; GL 0.0038985, P5 0.0029514; opt. steps 5900 (this epoch 118).
+Epoch walltime 4.74s (train 2.65s, test 0.228s, plot 1.86s, save 0.00486s); elapsed 03:58, ETA 11:53, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253924s.
+Epoch: 51 [best 48 @ ELBO 1329.11], LR 0.000636616 ... 0.000368308, ELBO train 1329.36, test 1327; GL 0.00158238, P5 0.00260306; opt. steps 6018 (this epoch 118).
+Epoch walltime 4.73s (train 2.65s, test 0.228s, plot 1.85s, save 0.00481s); elapsed 04:02, ETA 11:47, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253443s.
+Epoch: 52 [best 52 @ ELBO 1329.34], LR 0.000368308 ... 0.0001, ELBO train 1334.05, test 1329.34; GL 0, P5 0.0016813; opt. steps 6136 (this epoch 118).
+Epoch walltime 4.74s (train 2.65s, test 0.228s, plot 1.86s, save 0.00463s); elapsed 04:07, ETA 11:42, total 15:49
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253556s.
+Epoch: 53 [best 52 @ ELBO 1329.34], LR 0.0001 ... 0.000341477, ELBO train 1335.08, test 1328.02; GL 0.000991831, P5 0.00204576; opt. steps 6254 (this epoch 118).
+Epoch walltime 4.74s (train 2.65s, test 0.229s, plot 1.86s, save 0.00455s); elapsed 04:12, ETA 11:37, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253736s.
+Epoch: 54 [best 52 @ ELBO 1329.34], LR 0.000341477 ... 0.000582955, ELBO train 1330.72, test 1321.98; GL 0.00553794, P5 0.00250546; opt. steps 6372 (this epoch 118).
+Epoch walltime 4.85s (train 2.65s, test 0.229s, plot 1.97s, save 0.00472s); elapsed 04:17, ETA 11:34, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.253631s.
+Epoch: 55 [best 52 @ ELBO 1329.34], LR 0.000582955 ... 0.000341477, ELBO train 1330.34, test 1327.51; GL 0.00137595, P5 0.00237532; opt. steps 6490 (this epoch 118).
+Epoch walltime 4.72s (train 2.65s, test 0.228s, plot 1.84s, save 0.00446s); elapsed 04:21, ETA 11:28, total 15:50
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.252702s.
+Epoch: 56 [best 56 @ ELBO 1330.39], LR 0.000341477 ... 0.0001, ELBO train 1334.95, test 1330.39; GL 0, P5 0.00153761; opt. steps 6608 (this epoch 118).
+Epoch walltime 4.78s (train 2.65s, test 0.228s, plot 1.89s, save 0.0113s); elapsed 04:26, ETA 11:24, total 15:51
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.278382s.
+Epoch: 57 [best 56 @ ELBO 1330.39], LR 0.0001 ... 0.00031733, ELBO train 1336.36, test 1328.06; GL 0.00175024, P5 0.00215092; opt. steps 6726 (this epoch 118).
+Epoch walltime 5.7s (train 3.48s, test 0.255s, plot 1.96s, save 0.00453s); elapsed 04:32, ETA 11:33, total 16:05
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256269s.
+Epoch: 58 [best 56 @ ELBO 1330.39], LR 0.00031733 ... 0.000534659, ELBO train 1332.32, test 1327.57; GL 0.00211662, P5 0.00256442; opt. steps 6844 (this epoch 118).
+Epoch walltime 6.22s (train 4.09s, test 0.231s, plot 1.89s, save 0.00458s); elapsed 04:38, ETA 11:49, total 16:28
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256117s.
+Epoch: 59 [best 56 @ ELBO 1330.39], LR 0.000534659 ... 0.00031733, ELBO train 1332.32, test 1327.05; GL 0.00250474, P5 0.00232554; opt. steps 6962 (this epoch 118).
+Epoch walltime 4.81s (train 2.72s, test 0.231s, plot 1.85s, save 0.00451s); elapsed 04:43, ETA 11:45, total 16:28
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256502s.
+Epoch: 60 [best 60 @ ELBO 1331.29], LR 0.00031733 ... 0.0001, ELBO train 1335.34, test 1331.29; GL 0, P5 0.00157642; opt. steps 7080 (this epoch 118).
+Epoch walltime 4.77s (train 2.7s, test 0.231s, plot 1.83s, save 0.00467s); elapsed 04:48, ETA 11:40, total 16:28
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256446s.
+Epoch: 61 [best 60 @ ELBO 1331.29], LR 0.0001 ... 0.000295597, ELBO train 1337.18, test 1327.92; GL 0.00252808, P5 0.00185168; opt. steps 7198 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00479s); elapsed 04:52, ETA 11:36, total 16:29
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256666s.
+Epoch: 62 [best 60 @ ELBO 1331.29], LR 0.000295597 ... 0.000491193, ELBO train 1332.15, test 1327.96; GL 0.0025003, P5 0.00248183; opt. steps 7316 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00456s); elapsed 04:57, ETA 11:31, total 16:28
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256405s.
+Epoch: 63 [best 60 @ ELBO 1331.29], LR 0.000491193 ... 0.000295597, ELBO train 1332.93, test 1328.7; GL 0.00193904, P5 0.00238987; opt. steps 7434 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.0048s); elapsed 05:02, ETA 11:26, total 16:28
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256588s.
+Epoch: 64 [best 60 @ ELBO 1331.29], LR 0.000295597 ... 0.0001, ELBO train 1336.1, test 1331.24; GL 3.36515e-05, P5 0.00182376; opt. steps 7552 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00454s); elapsed 05:07, ETA 11:19, total 16:27
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256631s.
+Epoch: 65 [best 60 @ ELBO 1331.29], LR 0.0001 ... 0.000276037, ELBO train 1337.31, test 1330.41; GL 0.000655425, P5 0.0016272; opt. steps 7670 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00454s); elapsed 05:11, ETA 11:15, total 16:27
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256404s.
+Epoch: 66 [best 60 @ ELBO 1331.29], LR 0.000276037 ... 0.000452074, ELBO train 1334.61, test 1326.63; GL 0.00350003, P5 0.0020114; opt. steps 7788 (this epoch 118).
+Epoch walltime 4.83s (train 2.67s, test 0.231s, plot 1.93s, save 0.00481s); elapsed 05:16, ETA 11:11, total 16:27
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256685s.
+Epoch: 67 [best 60 @ ELBO 1331.29], LR 0.000452074 ... 0.000276037, ELBO train 1333.94, test 1328.9; GL 0.00179527, P5 0.00174444; opt. steps 7906 (this epoch 118).
+Epoch walltime 4.82s (train 2.67s, test 0.231s, plot 1.91s, save 0.00522s); elapsed 05:21, ETA 10:54, total 16:16
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256592s.
+Epoch: 68 [best 68 @ ELBO 1332.23], LR 0.000276037 ... 0.0001, ELBO train 1337.07, test 1332.23; GL 0, P5 0.00112516; opt. steps 8024 (this epoch 118).
+Epoch walltime 4.8s (train 2.68s, test 0.231s, plot 1.89s, save 0.00459s); elapsed 05:26, ETA 10:30, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256632s.
+Epoch: 69 [best 68 @ ELBO 1332.23], LR 0.0001 ... 0.000258433, ELBO train 1338.47, test 1329.16; GL 0.00230473, P5 0.00163373; opt. steps 8142 (this epoch 118).
+Epoch walltime 4.82s (train 2.67s, test 0.231s, plot 1.91s, save 0.00458s); elapsed 05:31, ETA 10:26, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256687s.
+Epoch: 70 [best 68 @ ELBO 1332.23], LR 0.000258433 ... 0.000416866, ELBO train 1334.65, test 1327.22; GL 0.00376071, P5 0.00203152; opt. steps 8260 (this epoch 118).
+Epoch walltime 4.81s (train 2.68s, test 0.231s, plot 1.9s, save 0.00454s); elapsed 05:35, ETA 10:21, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256725s.
+Epoch: 71 [best 68 @ ELBO 1332.23], LR 0.000416866 ... 0.000258433, ELBO train 1334.25, test 1329.96; GL 0.00170466, P5 0.00208511; opt. steps 8378 (this epoch 118).
+Epoch walltime 4.84s (train 2.68s, test 0.231s, plot 1.93s, save 0.00461s); elapsed 05:40, ETA 10:18, total 15:59
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256282s.
+Epoch: 72 [best 68 @ ELBO 1332.23], LR 0.000258433 ... 0.0001, ELBO train 1338.41, test 1332.01; GL 0.000162366, P5 0.00141685; opt. steps 8496 (this epoch 118).
+Epoch walltime 4.81s (train 2.67s, test 0.231s, plot 1.9s, save 0.00479s); elapsed 05:45, ETA 10:14, total 15:59
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.257075s.
+Epoch: 73 [best 68 @ ELBO 1332.23], LR 0.0001 ... 0.00024259, ELBO train 1339.5, test 1329.38; GL 0.00213806, P5 0.00182243; opt. steps 8614 (this epoch 118).
+Epoch walltime 4.85s (train 2.67s, test 0.231s, plot 1.94s, save 0.00483s); elapsed 05:50, ETA 10:10, total 16:01
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256617s.
+Epoch: 74 [best 68 @ ELBO 1332.23], LR 0.00024259 ... 0.00038518, ELBO train 1334.94, test 1329.64; GL 0.00194133, P5 0.00234821; opt. steps 8732 (this epoch 118).
+Epoch walltime 4.85s (train 2.67s, test 0.231s, plot 1.94s, save 0.00479s); elapsed 05:55, ETA 10:07, total 16:02
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256368s.
+Epoch: 75 [best 68 @ ELBO 1332.23], LR 0.00038518 ... 0.00024259, ELBO train 1336.34, test 1331.5; GL 0.000551237, P5 0.0020955; opt. steps 8850 (this epoch 118).
+Epoch walltime 4.81s (train 2.67s, test 0.231s, plot 1.9s, save 0.00482s); elapsed 06:00, ETA 10:02, total 16:02
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256875s.
+Epoch: 76 [best 76 @ ELBO 1333.08], LR 0.00024259 ... 0.0001, ELBO train 1339.98, test 1333.08; GL 0, P5 0.00160213; opt. steps 8968 (this epoch 118).
+Epoch walltime 4.83s (train 2.68s, test 0.231s, plot 1.92s, save 0.00479s); elapsed 06:04, ETA 09:58, total 16:02
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256786s.
+Epoch: 77 [best 76 @ ELBO 1333.08], LR 0.0001 ... 0.000228331, ELBO train 1340.8, test 1332.46; GL 0.000466092, P5 0.00185596; opt. steps 9086 (this epoch 118).
+Epoch walltime 4.88s (train 2.68s, test 0.231s, plot 1.97s, save 0.00493s); elapsed 06:09, ETA 09:53, total 16:03
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256483s.
+Epoch: 78 [best 76 @ ELBO 1333.08], LR 0.000228331 ... 0.000356662, ELBO train 1337.57, test 1329.85; GL 0.00242176, P5 0.0021434; opt. steps 9204 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00477s); elapsed 06:14, ETA 09:48, total 16:03
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256647s.
+Epoch: 79 [best 76 @ ELBO 1333.08], LR 0.000356662 ... 0.000228331, ELBO train 1337.52, test 1331.48; GL 0.0011982, P5 0.00175924; opt. steps 9322 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00463s); elapsed 06:19, ETA 09:42, total 16:02
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25681s.
+Epoch: 80 [best 80 @ ELBO 1333.15], LR 0.000228331 ... 0.0001, ELBO train 1340.47, test 1333.15; GL 0, P5 0.00114348; opt. steps 9440 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00476s); elapsed 06:24, ETA 09:37, total 16:01
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256382s.
+Epoch: 81 [best 80 @ ELBO 1333.15], LR 0.0001 ... 0.000215498, ELBO train 1341.49, test 1332.39; GL 0.000571002, P5 0.00143322; opt. steps 9558 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00476s); elapsed 06:28, ETA 09:31, total 16:00
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256432s.
+Epoch: 82 [best 80 @ ELBO 1333.15], LR 0.000215498 ... 0.000330996, ELBO train 1338.84, test 1331.32; GL 0.00136899, P5 0.00172537; opt. steps 9676 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00448s); elapsed 06:33, ETA 09:26, total 15:59
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256366s.
+Epoch: 83 [best 80 @ ELBO 1333.15], LR 0.000330996 ... 0.000215498, ELBO train 1337.92, test 1331.59; GL 0.00116737, P5 0.00167283; opt. steps 9794 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00473s); elapsed 06:38, ETA 09:20, total 15:58
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255992s.
+Epoch: 84 [best 84 @ ELBO 1333.81], LR 0.000215498 ... 0.0001, ELBO train 1340.58, test 1333.81; GL 0, P5 0.00121698; opt. steps 9912 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00477s); elapsed 06:43, ETA 09:14, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256639s.
+Epoch: 85 [best 84 @ ELBO 1333.81], LR 0.0001 ... 0.000203948, ELBO train 1341.6, test 1332.5; GL 0.00098503, P5 0.00112601; opt. steps 10030 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00464s); elapsed 06:47, ETA 09:08, total 15:56
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256421s.
+Epoch: 86 [best 84 @ ELBO 1333.81], LR 0.000203948 ... 0.000307896, ELBO train 1339.15, test 1331.44; GL 0.00177494, P5 0.00147571; opt. steps 10148 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00471s); elapsed 06:52, ETA 09:03, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256474s.
+Epoch: 87 [best 84 @ ELBO 1333.81], LR 0.000307896 ... 0.000203948, ELBO train 1339.38, test 1332.19; GL 0.00121566, P5 0.00139528; opt. steps 10266 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.85s, save 0.00466s); elapsed 06:57, ETA 08:56, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256996s.
+Epoch: 88 [best 84 @ ELBO 1333.81], LR 0.000203948 ... 0.0001, ELBO train 1341.54, test 1333.25; GL 0.000422182, P5 0.000855877; opt. steps 10384 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00464s); elapsed 07:02, ETA 08:52, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255695s.
+Epoch: 89 [best 84 @ ELBO 1333.81], LR 0.0001 ... 0.000193553, ELBO train 1341.94, test 1333.69; GL 9.25267e-05, P5 0.000906274; opt. steps 10502 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00481s); elapsed 07:06, ETA 08:47, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256392s.
+Epoch: 90 [best 84 @ ELBO 1333.81], LR 0.000193553 ... 0.000287106, ELBO train 1340.47, test 1330.83; GL 0.00223263, P5 0.0010736; opt. steps 10620 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.0048s); elapsed 07:11, ETA 08:42, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256235s.
+Epoch: 91 [best 84 @ ELBO 1333.81], LR 0.000287106 ... 0.000193553, ELBO train 1340.34, test 1332.88; GL 0.000695369, P5 0.00089625; opt. steps 10738 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.00487s); elapsed 07:16, ETA 08:38, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256657s.
+Epoch: 92 [best 84 @ ELBO 1333.81], LR 0.000193553 ... 0.0001, ELBO train 1342.08, test 1333.8; GL 1.01587e-05, P5 0.000602419; opt. steps 10856 (this epoch 118).
+Epoch walltime 4.74s (train 2.68s, test 0.231s, plot 1.83s, save 0.0046s); elapsed 07:21, ETA 08:33, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256644s.
+Epoch: 93 [best 84 @ ELBO 1333.81], LR 0.0001 ... 0.000184198, ELBO train 1343.11, test 1333.35; GL 0.000346495, P5 0.00113263; opt. steps 10974 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00455s); elapsed 07:25, ETA 08:28, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256467s.
+Epoch: 94 [best 84 @ ELBO 1333.81], LR 0.000184198 ... 0.000268396, ELBO train 1341.27, test 1332.01; GL 0.00134745, P5 0.00123115; opt. steps 11092 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.0048s); elapsed 07:30, ETA 08:23, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256485s.
+Epoch: 95 [best 84 @ ELBO 1333.81], LR 0.000268396 ... 0.000184198, ELBO train 1340.84, test 1333.2; GL 0.000458881, P5 0.00117629; opt. steps 11210 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.00481s); elapsed 07:35, ETA 08:18, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256577s.
+Epoch: 96 [best 96 @ ELBO 1334], LR 0.000184198 ... 0.0001, ELBO train 1342.81, test 1334; GL 0, P5 0.000807762; opt. steps 11328 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.0048s); elapsed 07:40, ETA 08:13, total 15:53
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256391s.
+Epoch: 97 [best 96 @ ELBO 1334], LR 0.0001 ... 0.000175778, ELBO train 1343.47, test 1333.22; GL 0.000583816, P5 0.000871019; opt. steps 11446 (this epoch 118).
+Epoch walltime 4.78s (train 2.68s, test 0.231s, plot 1.87s, save 0.00487s); elapsed 07:44, ETA 08:09, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256534s.
+Epoch: 98 [best 96 @ ELBO 1334], LR 0.000175778 ... 0.000251556, ELBO train 1341.08, test 1332.5; GL 0.00111987, P5 0.00117337; opt. steps 11564 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.86s, save 0.00479s); elapsed 07:49, ETA 08:04, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256589s.
+Epoch: 99 [best 96 @ ELBO 1334], LR 0.000251556 ... 0.000175778, ELBO train 1341.2, test 1332.79; GL 0.000904092, P5 0.00118422; opt. steps 11682 (this epoch 118).
+Epoch walltime 4.78s (train 2.67s, test 0.231s, plot 1.87s, save 0.00478s); elapsed 07:54, ETA 08:00, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256474s.
+Epoch: 100 [best 100 @ ELBO 1334.28], LR 0.000175778 ... 0.0001, ELBO train 1342.57, test 1334.28; GL 0, P5 0.000927426; opt. steps 11800 (this epoch 118).
+Epoch walltime 4.78s (train 2.67s, test 0.231s, plot 1.87s, save 0.00525s); elapsed 07:59, ETA 07:55, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256375s.
+Epoch: 101 [best 100 @ ELBO 1334.28], LR 0.0001 ... 0.0001682, ELBO train 1343.96, test 1333.44; GL 0.000631723, P5 0.00112095; opt. steps 11918 (this epoch 118).
+Epoch walltime 4.86s (train 2.67s, test 0.231s, plot 1.95s, save 0.00485s); elapsed 08:04, ETA 07:52, total 15:56
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256338s.
+Epoch: 102 [best 100 @ ELBO 1334.28], LR 0.0001682 ... 0.000236401, ELBO train 1342.78, test 1332.9; GL 0.00103189, P5 0.00122452; opt. steps 12036 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.0045s); elapsed 08:08, ETA 07:47, total 15:56
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256389s.
+Epoch: 103 [best 100 @ ELBO 1334.28], LR 0.000236401 ... 0.0001682, ELBO train 1342.06, test 1333.42; GL 0.000645538, P5 0.0010781; opt. steps 12154 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00487s); elapsed 08:13, ETA 07:42, total 15:56
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256599s.
+Epoch: 104 [best 104 @ ELBO 1334.72], LR 0.0001682 ... 0.0001, ELBO train 1343.8, test 1334.72; GL 0, P5 0.000690988; opt. steps 12272 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00475s); elapsed 08:18, ETA 07:38, total 15:56
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256545s.
+Epoch: 105 [best 104 @ ELBO 1334.72], LR 0.0001 ... 0.00016138, ELBO train 1344.69, test 1333.79; GL 0.000698094, P5 0.000917253; opt. steps 12390 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00478s); elapsed 08:23, ETA 07:33, total 15:56
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256875s.
+Epoch: 106 [best 104 @ ELBO 1334.72], LR 0.00016138 ... 0.000222761, ELBO train 1343.26, test 1333.63; GL 0.000822933, P5 0.00102221; opt. steps 12508 (this epoch 118).
+Epoch walltime 4.81s (train 2.68s, test 0.231s, plot 1.9s, save 0.00512s); elapsed 08:27, ETA 07:29, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256201s.
+Epoch: 107 [best 104 @ ELBO 1334.72], LR 0.000222761 ... 0.00016138, ELBO train 1343.15, test 1333.62; GL 0.000829427, P5 0.000967018; opt. steps 12626 (this epoch 118).
+Epoch walltime 4.8s (train 2.68s, test 0.231s, plot 1.89s, save 0.00487s); elapsed 08:32, ETA 07:24, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256799s.
+Epoch: 108 [best 104 @ ELBO 1334.72], LR 0.00016138 ... 0.0001, ELBO train 1343.91, test 1333.86; GL 0.000647244, P5 0.000691902; opt. steps 12744 (this epoch 118).
+Epoch walltime 4.77s (train 2.68s, test 0.231s, plot 1.86s, save 0.00463s); elapsed 08:37, ETA 07:19, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256542s.
+Epoch: 109 [best 104 @ ELBO 1334.72], LR 0.0001 ... 0.000155242, ELBO train 1344.64, test 1333.18; GL 0.00115428, P5 0.000567335; opt. steps 12862 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00461s); elapsed 08:42, ETA 07:14, total 15:57
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256329s.
+Epoch: 110 [best 104 @ ELBO 1334.72], LR 0.000155242 ... 0.000210485, ELBO train 1343.38, test 1333.31; GL 0.00106191, P5 0.000723394; opt. steps 12980 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00482s); elapsed 08:46, ETA 07:09, total 15:56
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256578s.
+Epoch: 111 [best 104 @ ELBO 1334.72], LR 0.000210485 ... 0.000155242, ELBO train 1343.62, test 1333.93; GL 0.000596759, P5 0.00066985; opt. steps 13098 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.0048s); elapsed 08:51, ETA 07:04, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.257005s.
+Epoch: 112 [best 104 @ ELBO 1334.72], LR 0.000155242 ... 0.0001, ELBO train 1345.04, test 1334.55; GL 0.000132613, P5 0.000684318; opt. steps 13216 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00459s); elapsed 08:56, ETA 06:59, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256351s.
+Epoch: 113 [best 104 @ ELBO 1334.72], LR 0.0001 ... 0.000149718, ELBO train 1345.17, test 1334.37; GL 0.00026861, P5 0.000595029; opt. steps 13334 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00487s); elapsed 09:01, ETA 06:54, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256616s.
+Epoch: 114 [best 104 @ ELBO 1334.72], LR 0.000149718 ... 0.000199436, ELBO train 1344.01, test 1333.46; GL 0.000943931, P5 0.000689025; opt. steps 13452 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00474s); elapsed 09:06, ETA 06:49, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256639s.
+Epoch: 115 [best 104 @ ELBO 1334.72], LR 0.000199436 ... 0.000149718, ELBO train 1343.8, test 1334.08; GL 0.000482986, P5 0.000626609; opt. steps 13570 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00458s); elapsed 09:10, ETA 06:44, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256641s.
+Epoch: 116 [best 104 @ ELBO 1334.72], LR 0.000149718 ... 0.0001, ELBO train 1344.8, test 1334.29; GL 0.000325954, P5 0.000451449; opt. steps 13688 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00457s); elapsed 09:15, ETA 06:39, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256599s.
+Epoch: 117 [best 104 @ ELBO 1334.72], LR 0.0001 ... 0.000144746, ELBO train 1345.85, test 1334.45; GL 0.000207974, P5 0.000832985; opt. steps 13806 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00473s); elapsed 09:20, ETA 06:34, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256323s.
+Epoch: 118 [best 104 @ ELBO 1334.72], LR 0.000144746 ... 0.000189492, ELBO train 1344.91, test 1333.63; GL 0.000820555, P5 0.000871914; opt. steps 13924 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00452s); elapsed 09:25, ETA 06:29, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256933s.
+Epoch: 119 [best 104 @ ELBO 1334.72], LR 0.000189492 ... 0.000144746, ELBO train 1345.17, test 1334.59; GL 0.000101426, P5 0.000698602; opt. steps 14042 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00485s); elapsed 09:29, ETA 06:24, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256829s.
+Epoch: 120 [best 104 @ ELBO 1334.72], LR 0.000144746 ... 0.0001, ELBO train 1345.7, test 1334.33; GL 0.000297694, P5 0.000416375; opt. steps 14160 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.84s, save 0.00484s); elapsed 09:34, ETA 06:20, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256728s.
+Epoch: 121 [best 121 @ ELBO 1334.82], LR 0.0001 ... 0.000140272, ELBO train 1346.62, test 1334.82; GL 0, P5 0.000723217; opt. steps 14278 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00461s); elapsed 09:39, ETA 06:15, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256556s.
+Epoch: 122 [best 121 @ ELBO 1334.82], LR 0.000140272 ... 0.000180543, ELBO train 1345.36, test 1334.04; GL 0.000586108, P5 0.000794557; opt. steps 14396 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.85s, save 0.00481s); elapsed 09:44, ETA 06:10, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256607s.
+Epoch: 123 [best 121 @ ELBO 1334.82], LR 0.000180543 ... 0.000140272, ELBO train 1344.53, test 1334.17; GL 0.000488621, P5 0.000851413; opt. steps 14514 (this epoch 118).
+Epoch walltime 4.84s (train 2.67s, test 0.231s, plot 1.93s, save 0.005s); elapsed 09:48, ETA 06:06, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256473s.
+Epoch: 124 [best 121 @ ELBO 1334.82], LR 0.000140272 ... 0.0001, ELBO train 1346.39, test 1334.49; GL 0.00024582, P5 0.000671565; opt. steps 14632 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.00487s); elapsed 09:53, ETA 06:01, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255833s.
+Epoch: 125 [best 121 @ ELBO 1334.82], LR 0.0001 ... 0.000136244, ELBO train 1346.75, test 1334.31; GL 0.000382721, P5 0.00061146; opt. steps 14750 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.85s, save 0.00461s); elapsed 09:58, ETA 05:57, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256854s.
+Epoch: 126 [best 121 @ ELBO 1334.82], LR 0.000136244 ... 0.000172489, ELBO train 1345.12, test 1334.25; GL 0.000425429, P5 0.00083458; opt. steps 14868 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00483s); elapsed 10:03, ETA 05:52, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256556s.
+Epoch: 127 [best 121 @ ELBO 1334.82], LR 0.000172489 ... 0.000136244, ELBO train 1345.77, test 1333.74; GL 0.000809339, P5 0.000774721; opt. steps 14986 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00474s); elapsed 10:07, ETA 05:47, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256154s.
+Epoch: 128 [best 128 @ ELBO 1335.12], LR 0.000136244 ... 0.0001, ELBO train 1346.71, test 1335.12; GL 0, P5 0.000450138; opt. steps 15104 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.0048s); elapsed 10:12, ETA 05:42, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256752s.
+Epoch: 129 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.00013262, ELBO train 1346.74, test 1333.68; GL 0.00107568, P5 0.000397259; opt. steps 15222 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00456s); elapsed 10:17, ETA 05:38, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256839s.
+Epoch: 130 [best 128 @ ELBO 1335.12], LR 0.00013262 ... 0.00016524, ELBO train 1346.39, test 1334.49; GL 0.000472512, P5 0.000441187; opt. steps 15340 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.85s, save 0.00454s); elapsed 10:22, ETA 05:33, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256587s.
+Epoch: 131 [best 128 @ ELBO 1335.12], LR 0.00016524 ... 0.00013262, ELBO train 1346.5, test 1334.39; GL 0.000549679, P5 0.000236157; opt. steps 15458 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00527s); elapsed 10:26, ETA 05:28, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256413s.
+Epoch: 132 [best 128 @ ELBO 1335.12], LR 0.00013262 ... 0.0001, ELBO train 1347.37, test 1334.81; GL 0.000232964, P5 0.000464229; opt. steps 15576 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00481s); elapsed 10:31, ETA 05:23, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255918s.
+Epoch: 133 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000129358, ELBO train 1347.38, test 1334.7; GL 0.000316257, P5 0.000370439; opt. steps 15694 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00465s); elapsed 10:36, ETA 05:18, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256778s.
+Epoch: 134 [best 128 @ ELBO 1335.12], LR 0.000129358 ... 0.000158716, ELBO train 1347.27, test 1334.21; GL 0.000683076, P5 0.000292108; opt. steps 15812 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.0048s); elapsed 10:41, ETA 05:13, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256775s.
+Epoch: 135 [best 128 @ ELBO 1335.12], LR 0.000158716 ... 0.000129358, ELBO train 1346.63, test 1334.27; GL 0.000636538, P5 0.000257409; opt. steps 15930 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00462s); elapsed 10:45, ETA 05:08, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25683s.
+Epoch: 136 [best 128 @ ELBO 1335.12], LR 0.000129358 ... 0.0001, ELBO train 1347.76, test 1334.78; GL 0.000256371, P5 0.000356766; opt. steps 16048 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00484s); elapsed 10:50, ETA 05:04, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256732s.
+Epoch: 137 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000126422, ELBO train 1348.02, test 1334.65; GL 0.000352738, P5 0.000449101; opt. steps 16166 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00482s); elapsed 10:55, ETA 04:59, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25634s.
+Epoch: 138 [best 128 @ ELBO 1335.12], LR 0.000126422 ... 0.000152844, ELBO train 1347.47, test 1334.1; GL 0.000765729, P5 0.000434957; opt. steps 16284 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.84s, save 0.00459s); elapsed 11:00, ETA 04:54, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.257062s.
+Epoch: 139 [best 128 @ ELBO 1335.12], LR 0.000152844 ... 0.000126422, ELBO train 1346.93, test 1334.16; GL 0.000721842, P5 0.000485794; opt. steps 16402 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00455s); elapsed 11:04, ETA 04:49, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256767s.
+Epoch: 140 [best 128 @ ELBO 1335.12], LR 0.000126422 ... 0.0001, ELBO train 1347.99, test 1334.33; GL 0.000589177, P5 0.000283439; opt. steps 16520 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.0046s); elapsed 11:09, ETA 04:45, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256845s.
+Epoch: 141 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.00012378, ELBO train 1348.24, test 1334.27; GL 0.000639463, P5 0.000378803; opt. steps 16638 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00458s); elapsed 11:14, ETA 04:40, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25656s.
+Epoch: 142 [best 128 @ ELBO 1335.12], LR 0.00012378 ... 0.00014756, ELBO train 1347.35, test 1333.67; GL 0.00108637, P5 0.000476804; opt. steps 16756 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.00461s); elapsed 11:19, ETA 04:35, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256754s.
+Epoch: 143 [best 128 @ ELBO 1335.12], LR 0.00014756 ... 0.00012378, ELBO train 1347.49, test 1334.66; GL 0.000347527, P5 0.000474143; opt. steps 16874 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00463s); elapsed 11:23, ETA 04:30, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256311s.
+Epoch: 144 [best 128 @ ELBO 1335.12], LR 0.00012378 ... 0.0001, ELBO train 1348.15, test 1334.39; GL 0.000545565, P5 0.000293279; opt. steps 16992 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00486s); elapsed 11:28, ETA 04:26, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.2569s.
+Epoch: 145 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000121402, ELBO train 1348.29, test 1334.26; GL 0.000641383, P5 0.000287853; opt. steps 17110 (this epoch 118).
+Epoch walltime 4.84s (train 2.68s, test 0.231s, plot 1.93s, save 0.00495s); elapsed 11:33, ETA 04:21, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256868s.
+Epoch: 146 [best 128 @ ELBO 1335.12], LR 0.000121402 ... 0.000142804, ELBO train 1346.71, test 1334.16; GL 0.000714619, P5 0.00051463; opt. steps 17228 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00478s); elapsed 11:38, ETA 04:17, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256477s.
+Epoch: 147 [best 128 @ ELBO 1335.12], LR 0.000142804 ... 0.000121402, ELBO train 1347.65, test 1335.11; GL 7.95443e-06, P5 0.000471444; opt. steps 17346 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00485s); elapsed 11:42, ETA 04:12, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256612s.
+Epoch: 148 [best 128 @ ELBO 1335.12], LR 0.000121402 ... 0.0001, ELBO train 1347.72, test 1334.33; GL 0.000593565, P5 0.000436895; opt. steps 17464 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.00455s); elapsed 11:47, ETA 04:07, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256744s.
+Epoch: 149 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000119262, ELBO train 1348.15, test 1334.89; GL 0.000171432, P5 0.000436334; opt. steps 17582 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00481s); elapsed 11:52, ETA 04:02, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.257097s.
+Epoch: 150 [best 128 @ ELBO 1335.12], LR 0.000119262 ... 0.000138524, ELBO train 1347.75, test 1334.04; GL 0.000806415, P5 0.000411281; opt. steps 17700 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00485s); elapsed 11:57, ETA 03:57, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256611s.
+Epoch: 151 [best 128 @ ELBO 1335.12], LR 0.000138524 ... 0.000119262, ELBO train 1347.94, test 1334.82; GL 0.000222724, P5 0.000228431; opt. steps 17818 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00474s); elapsed 12:01, ETA 03:53, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256533s.
+Epoch: 152 [best 128 @ ELBO 1335.12], LR 0.000119262 ... 0.0001, ELBO train 1348.52, test 1334.37; GL 0.000564216, P5 0.000370543; opt. steps 17936 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00481s); elapsed 12:06, ETA 03:48, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256387s.
+Epoch: 153 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000117336, ELBO train 1348.91, test 1334.55; GL 0.000422865, P5 0.000488186; opt. steps 18054 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00465s); elapsed 12:11, ETA 03:43, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256619s.
+Epoch: 154 [best 128 @ ELBO 1335.12], LR 0.000117336 ... 0.000134671, ELBO train 1348.21, test 1333.93; GL 0.000892542, P5 0.00047892; opt. steps 18172 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00451s); elapsed 12:16, ETA 03:38, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256284s.
+Epoch: 155 [best 128 @ ELBO 1335.12], LR 0.000134671 ... 0.000117336, ELBO train 1348.82, test 1334.23; GL 0.000668721, P5 0.000319485; opt. steps 18290 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00458s); elapsed 12:21, ETA 03:33, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256696s.
+Epoch: 156 [best 128 @ ELBO 1335.12], LR 0.000117336 ... 0.0001, ELBO train 1348.97, test 1334.47; GL 0.000488238, P5 0.000209651; opt. steps 18408 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.85s, save 0.00449s); elapsed 12:25, ETA 03:29, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25655s.
+Epoch: 157 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000115602, ELBO train 1349.01, test 1334.84; GL 0.000209924, P5 0.000168996; opt. steps 18526 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.0049s); elapsed 12:30, ETA 03:24, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256939s.
+Epoch: 158 [best 128 @ ELBO 1335.12], LR 0.000115602 ... 0.000131204, ELBO train 1348.93, test 1334.57; GL 0.000414179, P5 0.000165739; opt. steps 18644 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00481s); elapsed 12:35, ETA 03:19, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256738s.
+Epoch: 159 [best 128 @ ELBO 1335.12], LR 0.000131204 ... 0.000115602, ELBO train 1348.19, test 1334.7; GL 0.000310132, P5 0.000169503; opt. steps 18762 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00469s); elapsed 12:40, ETA 03:14, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25646s.
+Epoch: 160 [best 128 @ ELBO 1335.12], LR 0.000115602 ... 0.0001, ELBO train 1348.91, test 1335.07; GL 3.85836e-05, P5 0.00015669; opt. steps 18880 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.0048s); elapsed 12:44, ETA 03:10, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256585s.
+Epoch: 161 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000114042, ELBO train 1348.99, test 1333.84; GL 0.000956909, P5 0.000153704; opt. steps 18998 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00479s); elapsed 12:49, ETA 03:05, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.2567s.
+Epoch: 162 [best 128 @ ELBO 1335.12], LR 0.000114042 ... 0.000128084, ELBO train 1348.82, test 1334.49; GL 0.000471049, P5 0.000163389; opt. steps 19116 (this epoch 118).
+Epoch walltime 4.74s (train 2.67s, test 0.231s, plot 1.83s, save 0.00482s); elapsed 12:54, ETA 03:00, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256776s.
+Epoch: 163 [best 128 @ ELBO 1335.12], LR 0.000128084 ... 0.000114042, ELBO train 1349.01, test 1334.62; GL 0.000370658, P5 0.000166934; opt. steps 19234 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00478s); elapsed 12:59, ETA 02:55, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.257056s.
+Epoch: 164 [best 128 @ ELBO 1335.12], LR 0.000114042 ... 0.0001, ELBO train 1349.67, test 1334.97; GL 0.000108253, P5 0.000433846; opt. steps 19352 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00475s); elapsed 13:03, ETA 02:51, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256638s.
+Epoch: 165 [best 128 @ ELBO 1335.12], LR 0.0001 ... 0.000112638, ELBO train 1349.56, test 1334.75; GL 0.000272737, P5 0.000337993; opt. steps 19470 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.0045s); elapsed 13:08, ETA 02:46, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256624s.
+Epoch: 166 [best 166 @ ELBO 1335.13], LR 0.000112638 ... 0.000125275, ELBO train 1348.75, test 1335.13; GL 0, P5 0.00037408; opt. steps 19588 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.00485s); elapsed 13:13, ETA 02:41, total 15:54
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256561s.
+Epoch: 167 [best 166 @ ELBO 1335.13], LR 0.000125275 ... 0.000112638, ELBO train 1349.56, test 1334.87; GL 0.000197305, P5 0.000264732; opt. steps 19706 (this epoch 118).
+Epoch walltime 4.84s (train 2.67s, test 0.231s, plot 1.93s, save 0.00505s); elapsed 13:18, ETA 02:37, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.255956s.
+Epoch: 168 [best 166 @ ELBO 1335.13], LR 0.000112638 ... 0.0001, ELBO train 1350.2, test 1335.05; GL 5.97035e-05, P5 0.000481936; opt. steps 19824 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00462s); elapsed 13:22, ETA 02:32, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256763s.
+Epoch: 169 [best 166 @ ELBO 1335.13], LR 0.0001 ... 0.000111374, ELBO train 1349.85, test 1334.5; GL 0.000470771, P5 0.000454397; opt. steps 19942 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.87s, save 0.00481s); elapsed 13:27, ETA 02:27, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25656s.
+Epoch: 170 [best 166 @ ELBO 1335.13], LR 0.000111374 ... 0.000122748, ELBO train 1347.9, test 1333.72; GL 0.00105427, P5 0.000699208; opt. steps 20060 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00461s); elapsed 13:32, ETA 02:22, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256754s.
+Epoch: 171 [best 166 @ ELBO 1335.13], LR 0.000122748 ... 0.000111374, ELBO train 1349.57, test 1334.47; GL 0.000493994, P5 0.00057654; opt. steps 20178 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00487s); elapsed 13:37, ETA 02:18, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256677s.
+Epoch: 172 [best 166 @ ELBO 1335.13], LR 0.000111374 ... 0.0001, ELBO train 1349.84, test 1335.02; GL 8.46638e-05, P5 0.000536164; opt. steps 20296 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00476s); elapsed 13:41, ETA 02:13, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256672s.
+Epoch: 173 [best 166 @ ELBO 1335.13], LR 0.0001 ... 0.000110237, ELBO train 1349.88, test 1335.11; GL 1.47202e-05, P5 0.000351014; opt. steps 20414 (this epoch 118).
+Epoch walltime 4.78s (train 2.67s, test 0.231s, plot 1.88s, save 0.00509s); elapsed 13:46, ETA 02:08, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256524s.
+Epoch: 174 [best 166 @ ELBO 1335.13], LR 0.000110237 ... 0.000120473, ELBO train 1349.99, test 1334.65; GL 0.000359684, P5 0.00040799; opt. steps 20532 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.86s, save 0.00482s); elapsed 13:51, ETA 02:04, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256606s.
+Epoch: 175 [best 166 @ ELBO 1335.13], LR 0.000120473 ... 0.000110237, ELBO train 1350.14, test 1334.66; GL 0.000347981, P5 0.000189361; opt. steps 20650 (this epoch 118).
+Epoch walltime 4.79s (train 2.67s, test 0.231s, plot 1.88s, save 0.00524s); elapsed 13:56, ETA 01:59, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256496s.
+Epoch: 176 [best 166 @ ELBO 1335.13], LR 0.000110237 ... 0.0001, ELBO train 1349.81, test 1334.3; GL 0.000621172, P5 0.000154371; opt. steps 20768 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.00483s); elapsed 14:01, ETA 01:54, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256302s.
+Epoch: 177 [best 166 @ ELBO 1335.13], LR 0.0001 ... 0.000109213, ELBO train 1350.43, test 1334.44; GL 0.000515754, P5 0.000282914; opt. steps 20886 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00463s); elapsed 14:05, ETA 01:49, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256446s.
+Epoch: 178 [best 166 @ ELBO 1335.13], LR 0.000109213 ... 0.000118426, ELBO train 1350.16, test 1334.52; GL 0.000454679, P5 0.000242634; opt. steps 21004 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00477s); elapsed 14:10, ETA 01:44, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256738s.
+Epoch: 179 [best 166 @ ELBO 1335.13], LR 0.000118426 ... 0.000109213, ELBO train 1349.84, test 1334.71; GL 0.000310586, P5 0.000263822; opt. steps 21122 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.84s, save 0.00456s); elapsed 14:15, ETA 01:40, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256643s.
+Epoch: 180 [best 166 @ ELBO 1335.13], LR 0.000109213 ... 0.0001, ELBO train 1350.77, test 1334.74; GL 0.000289375, P5 0.000421489; opt. steps 21240 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.00452s); elapsed 14:20, ETA 01:35, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256414s.
+Epoch: 181 [best 166 @ ELBO 1335.13], LR 0.0001 ... 0.000108292, ELBO train 1350.22, test 1334.53; GL 0.000446633, P5 0.000360688; opt. steps 21358 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.85s, save 0.00472s); elapsed 14:24, ETA 01:30, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256457s.
+Epoch: 182 [best 166 @ ELBO 1335.13], LR 0.000108292 ... 0.000116583, ELBO train 1350.18, test 1334.25; GL 0.000659847, P5 0.000398824; opt. steps 21476 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.00513s); elapsed 14:29, ETA 01:25, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256461s.
+Epoch: 183 [best 166 @ ELBO 1335.13], LR 0.000116583 ... 0.000108292, ELBO train 1350.41, test 1334.89; GL 0.000176093, P5 0.000360778; opt. steps 21594 (this epoch 118).
+Epoch walltime 4.77s (train 2.68s, test 0.231s, plot 1.86s, save 0.0048s); elapsed 14:34, ETA 01:21, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256571s.
+Epoch: 184 [best 166 @ ELBO 1335.13], LR 0.000108292 ... 0.0001, ELBO train 1350.63, test 1334.75; GL 0.00028206, P5 0.000244272; opt. steps 21712 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00467s); elapsed 14:39, ETA 01:16, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256792s.
+Epoch: 185 [best 166 @ ELBO 1335.13], LR 0.0001 ... 0.000107462, ELBO train 1350.36, test 1333.05; GL 0.00155814, P5 0.000200481; opt. steps 21830 (this epoch 118).
+Epoch walltime 4.78s (train 2.67s, test 0.231s, plot 1.87s, save 0.0047s); elapsed 14:43, ETA 01:11, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256756s.
+Epoch: 186 [best 166 @ ELBO 1335.13], LR 0.000107462 ... 0.000114925, ELBO train 1350.6, test 1334.53; GL 0.000451022, P5 0.000144464; opt. steps 21948 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00485s); elapsed 14:48, ETA 01:06, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.2566s.
+Epoch: 187 [best 166 @ ELBO 1335.13], LR 0.000114925 ... 0.000107462, ELBO train 1350.85, test 1334.7; GL 0.000319638, P5 0.000205148; opt. steps 22066 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00451s); elapsed 14:53, ETA 01:01, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256511s.
+Epoch: 188 [best 166 @ ELBO 1335.13], LR 0.000107462 ... 0.0001, ELBO train 1350.53, test 1333.89; GL 0.000924901, P5 0.000188141; opt. steps 22184 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.00457s); elapsed 14:58, ETA 57 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256666s.
+Epoch: 189 [best 166 @ ELBO 1335.13], LR 0.0001 ... 0.000106716, ELBO train 1350.31, test 1334.06; GL 0.000804397, P5 0.000235168; opt. steps 22302 (this epoch 118).
+Epoch walltime 4.86s (train 2.68s, test 0.231s, plot 1.95s, save 0.00483s); elapsed 15:03, ETA 52 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256786s.
+Epoch: 190 [best 166 @ ELBO 1335.13], LR 0.000106716 ... 0.000113432, ELBO train 1350.49, test 1334.34; GL 0.000593744, P5 0.000217076; opt. steps 22420 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00492s); elapsed 15:07, ETA 47 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256104s.
+Epoch: 191 [best 166 @ ELBO 1335.13], LR 0.000113432 ... 0.000106716, ELBO train 1350.38, test 1334.71; GL 0.000317626, P5 0.000249445; opt. steps 22538 (this epoch 118).
+Epoch walltime 4.75s (train 2.68s, test 0.231s, plot 1.84s, save 0.00478s); elapsed 15:12, ETA 42 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256608s.
+Epoch: 192 [best 192 @ ELBO 1335.2], LR 0.000106716 ... 0.0001, ELBO train 1351.09, test 1335.2; GL 0, P5 0.000394682; opt. steps 22656 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00472s); elapsed 15:17, ETA 38 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256847s.
+Epoch: 193 [best 192 @ ELBO 1335.2], LR 0.0001 ... 0.000106045, ELBO train 1351.14, test 1334.37; GL 0.000616022, P5 0.000338545; opt. steps 22774 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00451s); elapsed 15:22, ETA 33 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256657s.
+Epoch: 194 [best 192 @ ELBO 1335.2], LR 0.000106045 ... 0.000112089, ELBO train 1351.42, test 1334.49; GL 0.000527431, P5 0.000380659; opt. steps 22892 (this epoch 118).
+Epoch walltime 4.76s (train 2.67s, test 0.231s, plot 1.85s, save 0.00486s); elapsed 15:26, ETA 28 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.25647s.
+Epoch: 195 [best 192 @ ELBO 1335.2], LR 0.000112089 ... 0.000106045, ELBO train 1351.56, test 1334.41; GL 0.000588686, P5 0.000328125; opt. steps 23010 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.85s, save 0.00467s); elapsed 15:31, ETA 23 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256567s.
+Epoch: 196 [best 192 @ ELBO 1335.2], LR 0.000106045 ... 0.0001, ELBO train 1351.38, test 1334.49; GL 0.000529442, P5 0.000180817; opt. steps 23128 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00466s); elapsed 15:36, ETA 19 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256447s.
+Epoch: 197 [best 192 @ ELBO 1335.2], LR 0.0001 ... 0.00010544, ELBO train 1351.69, test 1334.12; GL 0.000804997, P5 0.000187193; opt. steps 23246 (this epoch 118).
+Epoch walltime 4.76s (train 2.68s, test 0.231s, plot 1.85s, save 0.00486s); elapsed 15:41, ETA 14 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256593s.
+Epoch: 198 [best 192 @ ELBO 1335.2], LR 0.00010544 ... 0.00011088, ELBO train 1351.14, test 1334.63; GL 0.000422749, P5 0.000187049; opt. steps 23364 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.00452s); elapsed 15:45, ETA 9 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256709s.
+Epoch: 199 [best 192 @ ELBO 1335.2], LR 0.00011088 ... 0.00010544, ELBO train 1351.31, test 1334.42; GL 0.000583931, P5 0.000203593; opt. steps 23482 (this epoch 118).
+Epoch walltime 4.75s (train 2.67s, test 0.231s, plot 1.84s, save 0.00485s); elapsed 15:50, ETA 4 seconds, total 15:55
+Finding test samples with highest pixel-space l2 error...
+    Done in 0.256588s.
+Epoch: 200 [best 192 @ ELBO 1335.2], LR 0.00010544 ... 0.0001, ELBO train 1350.04, test 1334.49; GL 0.000528894, P5 0.000429222; opt. steps 23600 (this epoch 118).
+Epoch walltime 4.77s (train 2.67s, test 0.231s, plot 1.86s, save 0.00469s); elapsed 15:55, ETA 0 seconds, total 15:55
+Total wall time for training run: 955.426s
+Model training complete.
+/home/jje/Documents/koodit/randomthought/demo/main.py:565: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown
+  plt.show()
