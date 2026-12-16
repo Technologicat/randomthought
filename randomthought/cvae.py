@@ -364,7 +364,7 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[Encoder, Decoder]:
                                           bottleneck_factor=2))
             layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
 
-        elif variant == 9:  # Dropout experiment 2 - dropout after each ResNet block; best results up to this point (test ELBO 1360)
+        elif variant == 9:  # Dropout experiment 2 - dropout after each ResNet block; test ELBO 1357.8 at 2D, about as variant 7's (runs/2026-12-16-variant-sweep)
             layers.append(ConvolutionBlock2D(filters=32, kernel_size=3, activation=PReLU,
                                              bottleneck_factor=2))
             layers.append(GNDropoutRegularization(groups=32, rate=dropout_fraction))
@@ -391,7 +391,7 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[Encoder, Decoder]:
                                           bottleneck_factor=2))
             layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
 
-        elif variant in (10, 11):  # add another level of feature maps; test ELBO 1362
+        elif variant in (10, 11):  # add another level of feature maps; test ELBO at 2D 1359.3 (10), 1360.1 (11)
             # Level 1 - full spatial resolution, low-level feature map (28×28). (New.)
             #
             # A full bottleneck block is inefficient here at the input side, because we have only one
@@ -589,7 +589,7 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[Encoder, Decoder]:
             layers.append(ConvolutionBlockTranspose2D(filters=1, kernel_size=3,
                                                       bottleneck_factor=2))
 
-        elif variant == 9:  # Dropout experiment 2 - dropout after each ResNet block; best results up to this point (test ELBO 1360)
+        elif variant == 9:  # Dropout experiment 2 - dropout after each ResNet block; test ELBO 1357.8 at 2D, about as variant 7's (runs/2026-12-16-variant-sweep)
             layers.append(GNDropoutRegularization(groups=256, rate=dropout_fraction))
             layers.append(IdentityBlockTranspose2D(filters=256, kernel_size=3, activation=PReLU,
                                                    bottleneck_factor=2))
@@ -659,7 +659,7 @@ def make_codec(variant: int, latent_dim: int) -> typing.Tuple[Encoder, Decoder]:
                                           padding="same"))
             layers.append(PReLU())
 
-        elif variant == 11:  # Otherwise like 10, but with extra skip-connections. Test ELBO 1362.
+        elif variant == 11:  # Otherwise like 10, but with extra skip-connections. Test ELBO 1360.1 at 2D, 1524.8 at 20D.
             # Inspired by skip-VAE of Dieng et al. (2019); connect the code point `z` to the input of each decoder layer.
             #     https://arxiv.org/pdf/1807.04863.pdf
             # As to how to connect it when we don't use a conditional decoder that can accept concatenated inputs
