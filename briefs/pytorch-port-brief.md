@@ -174,6 +174,9 @@ Neither half has tests today, and each has an oracle that needs no TensorFlow.
    the small variants may run off-tune, which the write-up must say. Expected answer, as Juha put it: "not much",
    the big jumps being the observation model and the latent dimension, but how much is the question.
    It comes before the AMD timing run on the local AI server, if only one fits in a day (Juha, 2026-12-16).
+   *Done 2026-12-16*, recorded in `runs/2026-12-16-variant-sweep/`: variant 1 gives 43.7 of the 75.5 nats, variant
+   7 reaches variant 11's test ELBO, and variants 8–11 close the train–test gap without raising the test ELBO.
+   The ladder driver now retries a run whose loss went NaN or whose training got stuck.
 6. **Revise the README** to say what the project is, with the ROM accelerator as its motivation. With that, the
    port is done: say so in the dotclaude repo's `CLAUDE.md` (Juha, 2026-12-15).
    *Done 2026-12-16, and with it the port* (Juha, 2026-12-16). The variant sweep and the AMD timing run, above,
