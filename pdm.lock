@@ -5,7 +5,7 @@
 groups = ["default", "demo", "dev", "viz"]
 strategy = ["inherit_metadata"]
 lock_version = "4.5.1"
-content_hash = "sha256:9060f5520a3b9c154bcaca8d083caf9cdeef8b7ec365866875a8bc2fa8d462db"
+content_hash = "sha256:45285fb0088fb4f66bc696f7763ca3adca7a2689a1ae288710081569a948af83"
 
 [[metadata.targets]]
 requires_python = ">=3.15,<3.16"
@@ -1217,6 +1217,21 @@ marker = "python_version >= \"3.15\" and python_version < \"3.16\""
 files = [
     {file = "sexpdata-1.0.2-py3-none-any.whl", hash = "sha256:b39c918f055a85c5c35c1d4f7930aabb176bd29016e5ba5692e7e849914b2a1a"},
     {file = "sexpdata-1.0.2.tar.gz", hash = "sha256:92b67b0361f6766f8f9e44b9519cf3fbcfafa755db85bbf893c3e1cf4ddac109"},
+]
+
+[[package]]
+name = "spiritlevel"
+version = "0.2.0"
+requires_python = ">=3.10"
+summary = "Checks that a repository's docs and code still agree with each other."
+groups = ["dev"]
+marker = "python_version >= \"3.15\" and python_version < \"3.16\""
+dependencies = [
+    "tomli>=1.1; python_version < \"3.11\"",
+]
+files = [
+    {file = "spiritlevel-0.2.0-py3-none-any.whl", hash = "sha256:a37db454e0841a6fae5b2fa621573ea24c9c3745bc8d31e331cd4d2c8382d55d"},
+    {file = "spiritlevel-0.2.0.tar.gz", hash = "sha256:9db580314564524aeb1e809fab04621c64a9331c348cd1f99a0da9e4afbf5645"},
 ]
 
 [[package]]

@@ -50,6 +50,9 @@ pytest
     ELBO test passes, since the golden values are the port's own.
   - **The test ELBO on MNIST**, local-only: against the 1525.10 the run recorded. It downloads MNIST into
     `data/`, so it is marked `dataset`, which CI deselects with `-m "not dataset"` and a local run includes.
+- **The docs against GitHub's link rules**: `tests/test_docs.py`, with `spiritlevel`, checks that every
+  tracked Markdown file's links and tables of contents resolve. So a push touching only Markdown can fail
+  CI, and is worth watching.
 - **Markers**: `dataset` as above; `gpu` for a test that needs a CUDA GPU, which skips without one.
 - **Runs worth keeping are recorded in `runs/`**, tracked: the trained weights without the optimizer's state,
   the ELBO history, the configuration, and which code produced them. The reference run's weights were converted

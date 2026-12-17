@@ -87,6 +87,9 @@ dev = [
 
     # Diagnostics
     "py-spy",                  # sampling profiler; attaches to a *running* process, no instrumentation
+
+    # `tests/test_docs.py`: the docs' links and tables of contents resolve.
+    "spiritlevel>=0.2.0",
 ]
 
 [tool.pytest.ini_options]
