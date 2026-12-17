@@ -14,6 +14,10 @@ The [introduction](#introduction) and the [system overview](#system-overview) de
 The code was written in 2023 on TensorFlow and Keras, and ported to [PyTorch](https://pytorch.org/) in December 2026. The port was checked against the original: the original's trained weights, loaded into the port, give the same test ELBO to within its Monte Carlo noise, and a model retrained on the port follows the original's training curve. Both runs are recorded in [`runs/`](runs/).
 
 
+For my stance on AI contributions, see the [collaboration guidelines](https://github.com/Technologicat/substrate-independent/blob/main/collaboration.md).
+
+We use [semantic versioning](https://semver.org/).
+
 <!-- markdown-toc start - Don't edit this section. Run M-x markdown-toc-refresh-toc -->
 **Table of Contents**
 
